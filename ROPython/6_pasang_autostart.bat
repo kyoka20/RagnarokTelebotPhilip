@@ -1,9 +1,10 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-echo Memasang autostart bot (jalan saat login + dicek tiap 5 menit)...
+rem File ini ditulis otomatis oleh bot (sembunyi.py).
+echo Memasang autostart bot (jalan tersembunyi saat login + dicek tiap 5 menit)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"' + '%~dp0jaga_bot.ps1' + '\"') -WorkingDirectory '%~dp0';" ^
+  "$a = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('\"' + '%~dp0jaga_bot_diam.vbs' + '\"') -WorkingDirectory '%~dp0';" ^
   "$t1 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME;" ^
   "$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5);" ^
   "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2);" ^

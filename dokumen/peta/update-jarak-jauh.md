@@ -55,3 +55,10 @@ Kalau mau ubah:
 ## /cek_laptop (28-11-2026)
 - `/cek_laptop` atau `/cek_lemot` (siapa saja boleh): cari pelaku laptop lemot TANPA modul tambahan (PowerShell bawaan). Isinya: CPU, RAM, disk sibuk, CPU diperlambat (panas/baterai), main pakai baterai, mode hemat daya, bot RO dobel, Defender/Windows Update/Search sedang jalan, belum restart ≥7 hari, top 7 CPU & RAM, program autostart.
 - Kode: `ROPython/cek_laptop.py` (`diagnosa`) + `bot.py` (`p_cek_laptop`, jalan di thread). Tes lokal: `PYTHONIOENCODING=utf-8 python cek_laptop.py`.
+
+## Mode tersembunyi (30-11-2026)
+- Philip minta bot jalan di belakang layar: tanpa jendela CMD & tanpa ikon taskbar. Kode: `ROPython/sembunyi.py`, dipanggil di `main()` `bot.py` (`sembunyi.pindah_kalau_perlu`) sebelum konek Telegram.
+- Alur: `jalankan_bot_diam.vbs` → `jalan_diam.bat` (jendela gaya 0, set `RO_BOT_DIAM=1`, loop ulang tanpa `pause`, berhenti kalau ada `BOT_DIMATIKAN.txt`). Bot dibuka lewat `4_jalankan_bot.bat` (kelihatan) → bot `taskkill` cmd induknya lalu nyalakan vbs → jendela hilang. Dijalankan manual (induk bukan `4_jalankan_bot.bat`, mis. tes dev) = tidak diapa-apakan.
+- File .bat/.ps1/.vbs tidak ikut auto-update, jadi isinya DITULIS BOT SENDIRI tiap menyala (`sembunyi.BERKAS`: jalan_diam.bat, jalankan_bot_diam.vbs, jaga_bot_diam.vbs, jaga_bot.ps1, 4b, 6, 9). Mau ubah isi file itu → edit teks di `sembunyi.py`, lalu `python sembunyi.py` untuk menyalin ke repo. `4_jalankan_bot.bat` sengaja tidak ditulis (bisa sedang berjalan).
+- Task Scheduler "Bot Pemantau DPS" diarahkan otomatis ke `wscript jaga_bot_diam.vbs` (`arahkan_penjaga`) → tidak ada kedipan PowerShell tiap 5 menit.
+- Matikan mode ini: config `"jalan_tersembunyi": false`. Cek bot jalan: perintah Telegram. Matikan bot: `/matikan ya` / `9_matikan_bot.bat`.

@@ -12,6 +12,7 @@ import difflib
 import html
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -42,6 +43,7 @@ import rumus
 import saran
 import saranbuild
 import sasaran
+import sembunyi
 import statistik
 import umum
 import visual
@@ -3020,6 +3022,10 @@ def main() -> int:
         cfg["mode"] = "perubahan"
 
     log = umum.siapkan_log("bot", token)
+    # Jalan di belakang layar (tanpa jendela CMD / taskbar). Lihat sembunyi.py.
+    if sembunyi.pindah_kalau_perlu(cfg, log.info):
+        logging.shutdown()
+        os._exit(0)
     tg = Telegram(token)
     try:
         info = tg.info_bot()
