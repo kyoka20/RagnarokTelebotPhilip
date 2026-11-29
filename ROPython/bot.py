@@ -1190,8 +1190,7 @@ class Bot:
             return
         with self.kunci:
             self._aktifkan_profil(pid)
-        self.siarkan_teks(f"🔄 <b>Ganti karakter: {html.escape(nick)}</b> (nama terbaca di layar)\n"
-                          "Lihat semua karakter: /daftar")
+        # Ganti karakter cukup diam-diam (tidak dikabari ke Telegram, permintaan Philip: jangan spam).
 
     def _aktifkan_profil(self, pid: str) -> None:
         """Pindah ke profil lain (panggil di dalam self.kunci)."""
@@ -1243,16 +1242,22 @@ class Bot:
                     lanjut = ("Catatan lama dilanjutkan. DPS terakhir: "
                               f"{umum.fmt(data[-1]['dps'])}" if data else "Catatan lama dilanjutkan.")
                 self._aktifkan_profil(pid)
-                pesan = (f"🔄 <b>Ganti karakter: {html.escape(nick)}</b> (ID {id_game})\n{lanjut}\n"
-                         "Lihat semua karakter: /daftar")
+                # Pindah ke karakter lama = diam-diam (jangan spam). Hanya dikabari kalau karakter baru
+                # (perlu /input) atau hasil DPS terakhir mungkin salah masuk karakter.
+                pesan = ""
+                if lanjut.startswith("Karakter baru"):
+                    pesan = (f"🔄 <b>Karakter baru: {html.escape(nick)}</b> (ID {id_game})\n{lanjut}\n"
+                             "Lihat semua karakter: /daftar")
                 h = self.hasil_terakhir
                 if h and h["pid"] == pid_lama and time.time() - h["jam"] <= 60 * 60:
                     lama_nama = self.nama_akun(self.cfg["profil"].get(pid_lama, {}))
                     pesan += (f"\n\n⚠️ Hasil terakhir DPS <b>{umum.fmt(h['dps'])}</b> ({h['waktu'][11:]}) "
                               f"tadi masuk ke <b>{lama_nama}</b>.\nKalau itu milik "
                               f"<b>{html.escape(nick)}</b>, ketik /pindah")
+                    pesan = pesan.strip()
         self.log.info("Karakter terlihat: %s (ID %s) -> profil %s", nick, id_game, self.pid)
-        self.siarkan_teks(pesan)
+        if pesan:
+            self.siarkan_teks(pesan)
 
     def foto_game(self, area: dict | None):
         """Screenshot satu jendela game penuh (karakter + angka). None kalau tidak bisa."""
@@ -2247,9 +2252,7 @@ class Bot:
             try:
                 if datagame.perlu_cek(24):
                     berubah, pesan = datagame.perbarui(log=self.log.info)
-                    self.log.info(pesan)
-                    if berubah:
-                        self.siarkan_teks("📦 " + html.escape(pesan))
+                    self.log.info(pesan)  # cukup di log, tidak dikirim ke Telegram (jangan spam)
             except Exception as e:  # noqa: BLE001
                 self.log.warning("Cek pembaruan database gagal (dicoba lagi nanti): %s", e)
             self.berhenti.wait(3600)
