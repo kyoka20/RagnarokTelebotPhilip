@@ -609,10 +609,13 @@ class Bot:
         except OSError as e:
             self.log.error("Gagal simpan gambar: %s", e)
             nama_file = ""
+        # Karakter sudah pasti benar kalau angka Rekor cocok (sama dengan rekor terakhirnya / pindah otomatis).
+        yakin = bool(peringatan.startswith("🔄")
+                     or (hasil.rekor and self._rekor_terakhir(pid) == hasil.rekor))
         catatan.tambah(pid, "ok", dps, hasil.total, hasil.rekor, nama_file, waktu=waktu)
         # Diingat untuk /pindah (kalau ternyata ini hasil karakter lain yang belum dibuka info-nya).
         self.hasil_terakhir = {"pid": pid, "waktu": waktu.strftime(catatan.FORMAT_WAKTU), "dps": dps,
-                               "total": hasil.total,
+                               "total": hasil.total, "yakin": yakin,
                                "jam": time.time()}
         self.log.info("[%s] DPS %s disimpan (terbaik sebelumnya %s, target %s)", profil["nama"], umum.fmt(dps),
                       umum.fmt(dps_lama), umum.fmt(target))
@@ -1103,10 +1106,12 @@ class Bot:
         self.job_calon = None
         self.job_terakhir, self.job_waktu = hj, time.time()
         with self.kunci:
-            if self.profil.get("job") != hj.job:  # job ikut tersimpan di catatan karakter ini
+            job_tercatat = self.profil.get("job")
+            if job_tercatat != hj.job:  # job ikut tersimpan di catatan karakter ini
                 self.profil["job"] = hj.job
                 self.simpan()
-        if hj.job != lama:
+        # Dikabari hanya kalau job ini belum tercatat untuk karakter ini (ganti karakter = diam).
+        if hj.job != lama and job_tercatat != hj.job:
             self.log.info("Job terdeteksi: %s", hj.job)
             self.siarkan_teks(f"🧙 Job terdeteksi di game: <b>{html.escape(hj.job)}</b>\n"
                               "Kalau salah, ketik <code>/job NamaJob</code> sekali, nanti saya ingat.")
@@ -1251,7 +1256,10 @@ class Bot:
                     pesan = (f"🔄 <b>Karakter baru: {html.escape(nick)}</b> (ID {id_game})\n{lanjut}\n"
                              "Lihat semua karakter: /daftar")
                 h = self.hasil_terakhir
-                if h and h["pid"] == pid_lama and time.time() - h["jam"] <= 60 * 60:
+                # Peringatan cukup sekali per hasil, dan tidak perlu kalau Rekor sudah memastikan karakternya.
+                if (h and h["pid"] == pid_lama and time.time() - h["jam"] <= 60 * 60
+                        and not h.get("yakin") and not h.get("diperingatkan")):
+                    h["diperingatkan"] = True
                     lama_nama = self.nama_akun(self.cfg["profil"].get(pid_lama, {}))
                     pesan += (f"\n\n⚠️ Hasil terakhir DPS <b>{umum.fmt(h['dps'])}</b> ({h['waktu'][11:]}) "
                               f"tadi masuk ke <b>{lama_nama}</b>.\nKalau itu milik "
