@@ -207,9 +207,60 @@ class Bot:
         self.dok_tunggu: dict[int, list[tuple[float, str | None, dict]]] = {}  # file dari developer (untuk /update)
         self.kunci_update = threading.Lock()
 
+        # Bersihkan profil pet palsu (sisa versi lama) sebelum mulai memantau.
+        self._bersihkan_profil_pet()
+
         # Supaya hasil yang masih terpampang di layar tidak dicatat dobel setelah bot di-restart.
         terakhir = catatan.baca_ok(self.pid)
         self.kunci_terakhir = terakhir[-1]["dps"] if terakhir else None
+
+    @staticmethod
+    def _profil_pet_palsu(p: dict) -> bool:
+        """Profil tanpa ID game yang namanya cocok nama pet (mis. Dusk, Alice, Squidgitte)
+        atau dibuat otomatis dari nama hijau di layar (versi lama)."""
+        if p.get("id_game"):
+            return False
+        nama = str(p.get("nick") or p.get("nama") or "")
+        return bool(p.get("dari_nama") or job.adalah_nama_pet(nama))
+
+    def _bersihkan_profil_pet(self) -> None:
+        """Hapus otomatis profil pet palsu yang masih kosong; kalau aktif di profil pet palsu,
+        pindahkan ke karakter asli (ber-ID) agar test baru tidak masuk ke nama pet."""
+        berubah = False
+        dihapus: list[str] = []
+        sisa_berisi: list[str] = []
+        with self.kunci:
+            for pid in list(self.cfg["profil"]):
+                if pid == "akun1":
+                    continue
+                p = self.cfg["profil"][pid]
+                if not self._profil_pet_palsu(p):
+                    continue
+                if not catatan.baca_ok(pid):
+                    self.cfg["profil"].pop(pid, None)
+                    dihapus.append(str(p.get("nick") or p.get("nama") or pid))
+                    berubah = True
+                else:
+                    sisa_berisi.append(str(p.get("nick") or p.get("nama") or pid))
+            aktif = self.cfg.get("profil_aktif")
+            if aktif not in self.cfg["profil"] or self._profil_pet_palsu(self.cfg["profil"][aktif]):
+                calon = [k for k, p in self.cfg["profil"].items() if p.get("id_game") and not self._profil_pet_palsu(p)]
+                if not calon:
+                    calon = [k for k, p in self.cfg["profil"].items() if not self._profil_pet_palsu(p)]
+                if calon:
+                    calon.sort(key=lambda k: (d[-1]["waktu"] if (d := catatan.baca_ok(k)) else datetime.min), reverse=True)
+                    self.cfg["profil_aktif"] = calon[0]
+                    berubah = True
+                elif "akun1" in self.cfg["profil"]:
+                    self.cfg["profil_aktif"] = "akun1"
+                    berubah = True
+            if berubah:
+                self.simpan()
+        if dihapus:
+            self.log.info("Profil pet/palsu kosong dihapus otomatis: %s", ", ".join(dihapus))
+        if sisa_berisi:
+            self.log.warning("Profil pet/palsu masih punya riwayat DPS (pakai /pindah <asal> <tujuan> semua atau /hapus): %s",
+                             ", ".join(sisa_berisi))
 
     # ------------------------------------------------------------ config
 
@@ -388,7 +439,9 @@ class Bot:
             if hasil.total is not None and hasil.total < r:
                 if rekor_aktif == r:
                     return pid, profil, ""
-                cocok = [k for k in self.cfg["profil"] if k != pid and self._rekor_terakhir(k) == r]
+                cocok = [k for k in self.cfg["profil"]
+                         if k != pid and not self._profil_pet_palsu(self.cfg["profil"][k])
+                         and self._rekor_terakhir(k) == r]
                 if len(cocok) == 1:
                     lama = self.nama_akun(profil)
                     self._aktifkan_profil(cocok[0])
@@ -1167,9 +1220,11 @@ class Bot:
         self.nama_cek_terakhir = time.time()
         with self.kunci:
             aktif = self.pid
-            # Nick dobel (mis. profil lama tanpa ID): pakai profil aktif / yang punya ID game.
+            # Hanya karakter asli (punya ID game) dan bukan nama pet (Dusk, Alice, Squidgitte, dll.)
+            # yang boleh dicocokkan dari nama hijau di layar.
             urut = sorted(self.cfg["profil"].items(), key=lambda kp: (kp[0] == aktif, bool(kp[1].get("id_game"))))
-            per_nick = {str(p.get("nick") or "").lower(): k for k, p in urut if p.get("nick")}
+            per_nick = {str(p.get("nick") or "").lower(): k for k, p in urut
+                        if p.get("nick") and p.get("id_game") and not job.adalah_nama_pet(str(p.get("nick")))}
             nicks = {k: str(self.cfg["profil"][k]["nick"]) for k in per_nick.values()}
         img = self.foto_game(None)
         if img is None:
@@ -1471,7 +1526,7 @@ class Bot:
             "/papan": self.p_papan, "/board": self.p_papan, "/antrean": self.p_papan,
             "/rekor": self.p_rekor, "/hof": self.p_rekor, "/prestasi": self.p_rekor,
             "/input": self.p_input, "/arsip": self.p_arsip, "/batal": lambda c, i: None,
-            "/pindah": self.p_pindah, "/hari": self.p_hari, "/ringkasan": self.p_hari, "/db": self.p_db,
+            "/pindah": self.p_pindah, "/hapus": self.p_hapus, "/hari": self.p_hari, "/ringkasan": self.p_hari, "/db": self.p_db,
             "/tagihan": self.p_tagihan, "/stat": self.p_stat,
             "/sasaran": self.p_sasaran,
             "/saran": self.p_saran, "/advice": self.p_saran,
@@ -1654,6 +1709,29 @@ class Bot:
                 self.balas(chat_id, f"<b>{self.nama_akun(p_asal)}</b> tidak punya hasil DPS tersimpan.")
                 return
             cari = bag[2].strip() if len(bag) >= 3 else ""
+            if cari.lower() in ("semua", "all"):
+                jumlah = 0
+                with self.kunci:
+                    for r in riwayat:
+                        w_str = r["waktu"].strftime(catatan.FORMAT_WAKTU)
+                        if catatan.pindah_hasil(pid_asal, pid_tujuan, w_str):
+                            jumlah += 1
+                    self.target_tercapai.pop(pid_asal, None)
+                    self.target_tercapai.pop(pid_tujuan, None)
+                    hapus_asal = False
+                    if jumlah and pid_asal != "akun1" and self._profil_pet_palsu(p_asal) and not catatan.baca_ok(pid_asal):
+                        self.cfg["profil"].pop(pid_asal, None)
+                        if self.cfg.get("profil_aktif") == pid_asal:
+                            self._aktifkan_profil(pid_tujuan)
+                        else:
+                            self.simpan()
+                        hapus_asal = True
+                self.log.info("Semua hasil (%d) dipindah: %s -> %s (hapus_asal=%s)",
+                              jumlah, pid_asal, pid_tujuan, hapus_asal)
+                ekstra = f"\n🗑 Profil pet <b>{self.nama_akun(p_asal)}</b> ikut dihapus otomatis." if hapus_asal else ""
+                self.balas(chat_id, f"✅ <b>{jumlah} hasil DPS</b> dipindah dari "
+                                    f"<b>{self.nama_akun(p_asal)}</b> ke <b>{self.nama_akun(p_tujuan)}</b>.{ekstra}")
+                return
             target_row = None
             if not cari:
                 target_row = riwayat[-1]
@@ -1706,6 +1784,41 @@ class Bot:
         self.log.info("Hasil %s (%s) dipindah: %s -> %s", h["dps"], h["waktu"], asal_nama, tujuan_nama)
         self.balas(chat_id, f"✅ DPS <b>{umum.fmt(h['dps'])}</b> ({h['waktu'][11:]}) dipindah dari "
                             f"<b>{asal_nama}</b> ke <b>{tujuan_nama}</b>.")
+
+    def p_hapus(self, chat_id, isi):
+        """Hapus profil salah (mis. nama pet yang sempat tercatat).
+        Contoh: `/hapus Dusk` atau `/hapus Dusk ya` (jika masih ada riwayat DPS)."""
+        bag = isi.strip().split()
+        if not bag:
+            self.balas(chat_id, "Contoh: <code>/hapus Dusk</code> (hapus profil salah / nama pet).\n"
+                                "Kalau isinya mau dipindah dulu: <code>/pindah Dusk NamaAsli semua</code>")
+            return
+        paksa = len(bag) >= 2 and bag[-1].lower() in ("ya", "yes", "ok", "paksa")
+        kueri = " ".join(bag[:-1]) if paksa else isi.strip()
+        pilih = self._pilih_karakter(chat_id, kueri)
+        if not pilih:
+            return
+        pid, p = pilih[0], pilih[1]
+        if pid == "akun1":
+            self.balas(chat_id, "Profil bawaan <b>akun1</b> tidak bisa dihapus.")
+            return
+        riwayat = catatan.baca_ok(pid)
+        nama = self.nama_akun(p)
+        if riwayat and not paksa:
+            self.balas(chat_id, f"⚠️ <b>{nama}</b> masih punya <b>{len(riwayat)} hasil DPS</b>.\n"
+                                f"• Pindah dulu ke karakter asli (sekaligus hapus {nama}):\n"
+                                f"  <code>/pindah {html.escape(str(p.get('nick') or p.get('nama') or pid))} NamaAsli semua</code>\n"
+                                f"• Atau hapus paksa tanpa pindah:\n"
+                                f"  <code>/hapus {html.escape(str(p.get('nick') or p.get('nama') or pid))} ya</code>")
+            return
+        with self.kunci:
+            self.cfg["profil"].pop(pid, None)
+            if self.cfg.get("profil_aktif") == pid:
+                calon = [k for k, pr in self.cfg["profil"].items() if not self._profil_pet_palsu(pr)]
+                self.cfg["profil_aktif"] = calon[0] if calon else next(iter(self.cfg["profil"]), "akun1")
+            self.simpan()
+        self.log.info("Profil dihapus manual: %s (%s, %d hasil)", pid, nama, len(riwayat))
+        self.balas(chat_id, f"🗑 Profil <b>{nama}</b> dihapus dari daftar.")
 
     def p_rapor(self, chat_id, isi):
         pilih = self._pilih_karakter(chat_id, isi)

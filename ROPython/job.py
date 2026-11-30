@@ -9,6 +9,7 @@ HANYA melihat screenshot. Cara kerja:
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -274,14 +275,44 @@ def _cari_nick(kata: list) -> tuple[str, str] | None:
     return None
 
 
+_pet_norm: set[str] | None = None
+
+
+def nama_pet() -> set[str]:
+    """Daftar nama pet resmi dari database_tetap/pet.json (dinormalisasi).
+    Dipakai supaya nama pet hijau di layar (mis. Dusk, Alice, Squidgitte) tidak pernah
+    dianggap nama karakter pemain."""
+    global _pet_norm
+    if _pet_norm is None:
+        hasil: set[str] = set()
+        f = umum.FOLDER / "database_tetap" / "pet.json"
+        try:
+            data = json.loads(f.read_text(encoding="utf-8")).get("data") or []
+            for item in data:
+                n = ocr._norm(str(item.get("nama") or ""))
+                if n:
+                    hasil.add(n)
+        except Exception:
+            pass
+        _pet_norm = hasil
+    return _pet_norm
+
+
+def adalah_nama_pet(nama: str) -> bool:
+    n = ocr._norm(str(nama or ""))
+    return bool(n and n in nama_pet())
+
+
 def nama_di_tengah(img: Image.Image, cfg_ocr: dict, nicks: dict[str, str]) -> set[str]:
     """Baca papan nama di sekitar tengah jendela game (nama karakter kita tampil di bawah
     badannya, dan karakter kita selalu di tengah layar). Hasil: kunci `nicks` yang terlihat.
 
-    `nicks` = {pid: nick}. Hanya nick yang sudah dikenal yang bisa dicocokkan."""
+    `nicks` = {pid: nick}. Hanya nick yang sudah dikenal (dan bukan nama pet) yang dicocokkan."""
     import difflib
 
-    calon = {pid: ocr._norm(n) for pid, n in nicks.items() if n and len(ocr._norm(n)) >= 3}
+    pet = nama_pet()
+    calon = {pid: ocr._norm(n) for pid, n in nicks.items()
+             if n and len(ocr._norm(n)) >= 3 and ocr._norm(n) not in pet}
     if not calon:
         return set()
     w, h = img.size
