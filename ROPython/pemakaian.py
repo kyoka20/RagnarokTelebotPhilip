@@ -11,11 +11,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 # Perintah utama yang berguna untuk Philip (dicek mana yang belum pernah dipakai).
-UTAMA = ["/input", "/daftar", "/lihat", "/pilih", "/pindah", "/rapor", "/arsip", "/hari", "/tagihan",
-         "/stat", "/sasaran", "/saran", "/batu", "/db", "/target", "/job", "/status", "/ss"]
-ALIAS = {"/list": "/daftar", "/rekam": "/record_train", "/train": "/record_train", "/shutdown": "/matikan"}
-SEMUA = set(UTAMA) | {"/help", "/start", "/stop", "/batal", "/record_train", "/stop_train", "/matikan",
-                      "/nick", "/profil", "/lihat24"}
+UTAMA = ["/input", "/daftar", "/lihat", "/pilih", "/pindah", "/rapor", "/gif", "/story", "/papan",
+         "/grafik", "/rekor", "/arsip", "/hari", "/tagihan", "/db", "/target", "/job", "/status", "/ss"]
+ALIAS = {"/list": "/daftar", "/ringkasan": "/hari", "/shutdown": "/matikan", "/cek_lemot": "/cek_laptop",
+         "/chart": "/grafik", "/animasi": "/gif", "/poster": "/story", "/board": "/papan", "/antrean": "/papan",
+         "/hof": "/rekor", "/prestasi": "/rekor"}
+SEMUA = set(UTAMA) | {"/help", "/start", "/stop", "/batal", "/matikan", "/hapus", "/rapikan",
+                      "/cek_laptop", "/nick", "/profil", "/lihat24"}
 
 _BARIS = re.compile(r"^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) \[(\w+)\] (.*)$")
 
