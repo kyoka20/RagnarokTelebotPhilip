@@ -417,32 +417,22 @@ class Bot:
             hasil2.rekor = hasil.rekor
         self.kunci_terakhir = kunci
         self.ragu.clear()
-        foto_cek = self.frame_hasil or img2
-        pid, profil, peringatan, ditahan = self.cocokkan_rekor(pid, profil, hasil2, foto_cek)
-        if ditahan:
-            self.tahan_hasil_asing(pid, profil, hasil2, img2, area, ditahan)
-            return
+        pid, profil, peringatan = self.cocokkan_rekor(pid, profil, hasil2)
         self.hasil_baru(pid, profil, hasil2, img2, area, peringatan)
 
     @staticmethod
     def _rekor_terakhir(pid: str) -> int | None:
         return validasi_char.rekor_valid_terakhir(pid)
 
-    def cocokkan_rekor(self, pid: str, profil: dict, hasil: ocr.HasilBaca,
-                       foto_layar=None) -> tuple[str, dict, str, str]:
-        """Layar hasil tidak menampilkan nama/ID karakter. Tapi angka 'Highest Solo DMG Record'
-        milik satu karakter dan TIDAK PERNAH bisa turun, ditambah sprite karakter di sisi kiri panel.
-        1. Jika Rekor cocok dengan profil lain -> pindah otomatis ke profil itu.
-        2. Jika Rekor/sprite jelas BUKAN karakter aktif (`cek_cocok` False) -> JANGAN campur ke profil aktif;
-           tahan dulu ke `_tunggu_karakter` sampai Character Info dibuka.
-        Hasil: (pid, profil, teks peringatan, alasan_ditahan)."""
+    def cocokkan_rekor(self, pid: str, profil: dict, hasil: ocr.HasilBaca) -> tuple[str, dict, str]:
+        """Jika angka 'Highest Solo DMG Record' cocok persis dengan profil lain -> pindah otomatis ke profil itu.
+        Tidak menahan hasil atau mengirim peringatan spam (hasil selalu masuk & terkirim normal seperti biasa)."""
         r = hasil.rekor
-        vec_baru = validasi_char.sidik_karakter(foto_layar) if foto_layar is not None else None
         with self.kunci:
             rekor_aktif = self._rekor_terakhir(pid)
             if r and hasil.total is not None and hasil.total < r:
                 if rekor_aktif == r:
-                    return pid, profil, "", ""
+                    return pid, profil, ""
                 cocok = [k for k in self.cfg["profil"]
                          if k != pid and k != "akun1" and not self._profil_pet_palsu(self.cfg["profil"][k])
                          and self._rekor_terakhir(k) == r]
@@ -453,54 +443,8 @@ class Bot:
                     self.log.info("Rekor %s cocok dengan profil %s -> pindah otomatis dari %s",
                                   r, pid, lama)
                     return pid, profil, (f"🔄 Otomatis pindah dari <b>{lama}</b>: angka Rekor di layar "
-                                         f"sama dengan rekor terakhir <b>{self.nama_akun(profil)}</b>."), ""
-
-            # Cek apakah hasil ini benar-benar milik karakter aktif (rekor + gambar karakter).
-            if pid != "akun1":
-                ref_vecs = validasi_char.sidik_profil(pid, maks=3) if vec_baru is not None else []
-                ok, alasan = validasi_char.cek_cocok(r, hasil.total, rekor_aktif, vec_baru, ref_vecs)
-                if not ok:
-                    self.log.warning("Hasil DPS %s ditahan (bukan milik %s: %s)", hasil.dps, pid, alasan)
-                    return pid, profil, "", alasan
-
-            if r and hasil.total is not None and hasil.total < r and rekor_aktif is not None and rekor_aktif != r:
-                return pid, profil, ("⚠️ Angka Rekor di layar beda dengan rekor terakhir karakter ini. "
-                                     "Kalau ini karakter lain, buka Character Info lalu ketik <code>/pindah</code>."), ""
-        return pid, profil, "", ""
-
-    def tahan_hasil_asing(self, pid_aktif: str, profil_aktif: dict, hasil: ocr.HasilBaca, img,
-                          area: dict | None, alasan: str) -> None:
-        """Simpan hasil yang jelas milik karakter lain ke karantina sementara (`_tunggu_karakter`)
-        agar TIDAK mengotori profil/rapor karakter aktif. Otomatis dipindah saat Character Info dibuka."""
-        waktu = datetime.now()
-        dps = hasil.dps
-        foto_img = self.frame_hasil or self.foto_game(area) or img
-        self.frame_hasil = None
-        nama_file = f"{waktu:%Y%m%d_%H%M%S}_{dps}.jpg"
-        try:
-            foto_bytes = layar.ke_jpg(foto_img)
-            (catatan.folder_profil(validasi_char.PID_TUNGGU) / "gambar" / nama_file).write_bytes(foto_bytes)
-        except OSError as e:
-            self.log.error("Gagal simpan gambar hasil ditahan: %s", e)
-            nama_file = ""
-        catatan.tambah(validasi_char.PID_TUNGGU, "ok", dps, hasil.total, hasil.rekor, nama_file,
-                       keterangan=f"ditahan dari {pid_aktif}: {alasan}", waktu=waktu)
-        self.hasil_terakhir = {
-            "pid": validasi_char.PID_TUNGGU,
-            "asal_pid": pid_aktif,
-            "waktu": waktu.strftime(catatan.FORMAT_WAKTU),
-            "dps": dps,
-            "total": hasil.total,
-            "ditahan": True,
-            "jam": time.time(),
-        }
-        nama_aktif = self.nama_akun(profil_aktif)
-        pesan = (
-            f"🛑 <b>Hasil DPS {umum.fmt(dps)} TIDAK dimasukkan ke {nama_aktif}</b>\n"
-            f"Karakter di layar terdeteksi berbeda ({html.escape(alasan)}).\n"
-            "👉 Buka <b>Character Info</b> karakter ini di game, nanti hasil ini otomatis masuk ke profil yang benar."
-        )
-        self.siarkan_teks(pesan)
+                                         f"sama dengan rekor terakhir <b>{self.nama_akun(profil)}</b>.")
+        return pid, profil, ""
 
     def baca_layar(self, profil: dict, cfg_ocr: dict):
         """Screenshot + OCR. Mengembalikan (hasil, gambar bagian hasil, area di layar).
