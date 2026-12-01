@@ -29,6 +29,7 @@ import bacabuild
 import belajar
 import catatan
 import datagame
+import gemini
 import harian
 import job
 import latih
@@ -38,56 +39,88 @@ import perkiraan
 import layar
 import ocr
 import rapor
+import rumus
 import saran
+import saranbuild
 import sasaran
 import sembunyi
 import statistik
 import umum
 import validasi_char
+import visual
 from telegram_api import Pengirim, Telegram, TelegramError, TelegramSementara, potong_pesan
 
 BANTUAN = """<b>Daftar perintah</b>
 
-<b>Sering dipakai</b>
-/daftar - semua karakter + DPS terakhir
-/lihat 2 - foto & detail karakter no. 2 (bisa juga langsung <code>/2</code>)
-/job Knight - isi / koreksi job (nama lanjutan seperti Paladin, Sniper, Creator juga bisa)
-/pindah - pindahkan hasil DPS terakhir ke karakter aktif (atau <code>/pindah 2</code>)
+<b>Pembeli jasa</b>
 /input - isi / ubah data pembeli (ID, nick, job, kontak, paket, bayar)
-
-<b>Laporan & database</b>
-/rapor - gambar rapor sebelum vs sesudah untuk pembeli (/rapor 2)
-/hari - ringkasan waktu kerja hari ini (/hari kemarin | /hari 20/11)
-/tagihan - pembeli belum lunas (target tercapai paling atas)
+/daftar - semua karakter + DPS terakhir
+/lihat 2 - foto & detail karakter no. 2
+/pilih 2 - jadikan karakter no. 2 yang aktif dites
+/pindah - pindahkan hasil DPS terakhir ke karakter aktif (kalau salah masuk)
+/rapor - gambar rapor premium (sebelum vs sesudah + grafik) untuk dikirim ke pembeli
+/rapor 2 - rapor karakter no. 2
+/gif - animasi Before -> After siap forward ke klien / WA Story (/gif 2)
+/story - poster vertikal 9:16 siap upload WA Status / TikTok (/story 2)
+/papan - dashboard visual antrean orderan (Prioritas Kerja | Siap Ditagih | Lunas)
+/grafik - grafik kurva perjalanan DPS 1 karakter (/grafik 2)
+/rekor - poster Hall of Fame & motivasi (top kenaikan, top DPS, streak)
 /arsip - file Excel semua pembeli
-/db Dracula - cari equip, kartu, skill, gem, atau set enchant
+/hari - ringkasan hari ini: total waktu kerja, per karakter
+/hari kemarin  |  /hari 20/11 - ringkasan hari lain
+/tagihan - pembeli belum lunas (yang target tercapai paling atas)
+/stat - stat karakter aktif (dibaca dari Character Info > Detailed Stats)
+/sasaran - sasaran Damage Challenge + kartu yang cocok untuk test
+/saran oniichan - saran build 1 karakter (DPS, stat terbuang, prioritas stat & batu). Salah ketik tidak apa-apa
+/sim +10% pdmg - simulasi kenaikan DPS & proyeksi target (boleh gabung: /sim +300 atk +15% vs medium)
+/kalibrasi - kalibrasi rumus DPS pakai ML lokal dari data test nyata
+/gemini pertanyaan - tanya racikan ke AI (otomatis baca stat karakter aktif; bisa juga kirim foto + caption /gemini)
+/analisis - baca layar game sekarang (equip/kartu/stat/skill) + saran DPS pakai AI Vision
+/gemini_key API_KEY - pasang API key Gemini (pesan otomatis dihapus)
+/batu - saran batu enchant terbaik per slot untuk DPS  |  /batu head
+/record_train - mode train: rekam layar game saat Anda membuka halaman (enchant, kartu, dll)
+/stop - saat mode train jalan: hentikan mode train (pemantauan DPS tetap jalan)
 
-<b>Karakter & bot</b>
-/pilih 2 - ganti karakter aktif  |  /target 5jt - ganti target DPS
-/hapus Nama - hapus profil salah  |  /rapikan - bersihkan data tercampur
-/status - cek bot  |  /ss - screenshot layar  |  /cek_laptop - cek laptop lemot
-/stop - jeda  |  /start - lanjut  |  /matikan - matikan bot  |  /batal - batal /input
+<b>Database equip / kartu / skill</b>
+/db Dracula - cari equip, kartu, skill, gem, atau set enchant
+/db swift attack 2  |  /db dom gem - salah ketik tidak apa-apa
+/db update - cek pembaruan database sekarang
+
+<b>Karakter aktif</b>
+/target 5jt - ganti target DPS
+/job Knight - isi / koreksi job
+
+<b>Bot</b>
+/status - bot hidup? DPS terbaik, target
+/ss - screenshot layar sekarang
+/stop - jeda  |  /start - lanjut
+/matikan - matikan bot sepenuhnya (menyala lagi kalau laptop restart, atau buka 4_jalankan_bot.bat)
+/batal - batalkan /input
 
 Karakter otomatis ganti saat Anda membuka halaman info karakter (yang ada ID-nya)."""
 
-MENU = [("daftar", "Semua karakter + DPS terakhir"),
-        ("lihat", "Foto & detail karakter (contoh: /lihat 2)"),
-        ("job", "Isi / koreksi job (contoh: /job Knight)"),
-        ("pindah", "Pindahkan hasil terakhir ke karakter lain"),
-        ("input", "Isi / ubah data pembeli"),
-        ("rapor", "Gambar rapor sebelum vs sesudah untuk pembeli"),
+MENU = [("input", "Isi / ubah data pembeli"), ("daftar", "Semua karakter + DPS terakhir"),
+        ("lihat", "Foto & detail karakter (contoh: /lihat 2)"), ("pilih", "Pilih karakter aktif (contoh: /pilih 2)"),
+        ("pindah", "Pindahkan hasil terakhir ke karakter aktif"),
+        ("rapor", "Gambar rapor premium untuk pembeli"), ("gif", "Animasi Before->After siap forward"),
+        ("story", "Poster vertikal 9:16 untuk Story/TikTok"), ("papan", "Dashboard antrean orderan"),
+        ("grafik", "Grafik tren DPS karakter"),
+        ("rekor", "Poster Hall of Fame & motivasi"), ("arsip", "File Excel semua pembeli"),
         ("hari", "Ringkasan waktu kerja hari ini"),
         ("tagihan", "Pembeli belum lunas"),
-        ("arsip", "File Excel semua pembeli"),
+        ("stat", "Stat karakter (dari halaman Detailed Stats)"),
+        ("sasaran", "Sasaran Damage Challenge + kartu yang cocok"),
+        ("saran", "Saran build karakter (contoh: /saran oniichan)"),
+        ("sim", "Simulasi kenaikan DPS (contoh: /sim +10% pdmg)"),
+        ("kalibrasi", "Kalibrasi rumus DPS (ML lokal dari hasil test)"),
+        ("gemini", "Tanya racikan build ke AI (contoh: /gemini saran kartu)"),
+        ("analisis", "Baca layar equip/kartu/stat + saran DPS (AI Vision)"),
+        ("batu", "Saran batu enchant per slot untuk DPS"),
+        ("record_train", "Mode train: rekam layar game untuk dipelajari"),
         ("db", "Cari equip / kartu / skill (contoh: /db Dracula)"),
-        ("pilih", "Pilih karakter aktif (contoh: /pilih 2)"),
-        ("target", "Ganti target DPS (contoh: /target 5jt)"),
-        ("status", "Cek bot & DPS terbaik"),
-        ("ss", "Screenshot layar sekarang"),
-        ("cek_laptop", "Cek penyebab laptop lemot"),
-        ("stop", "Jeda pemantauan"),
-        ("start", "Lanjutkan pemantauan"),
-        ("help", "Daftar perintah")]
+        ("target", "Ganti target DPS (contoh: /target 5jt)"), ("job", "Isi / koreksi job"),
+        ("status", "Cek bot & DPS terbaik"), ("ss", "Screenshot layar sekarang"),
+        ("stop", "Jeda pemantauan"), ("start", "Lanjutkan pemantauan"), ("help", "Daftar perintah")]
 
 
 # Developer (yang bantu edit kode dari jauh). Boleh /update, /dev_mode, /log.
@@ -137,6 +170,7 @@ class Bot:
 
         self.cek_terakhir: datetime | None = None
         self.keadaan = "belum ada cek"
+        self.riwayat_ai: dict[int, tuple[float, list[tuple[str, str]]]] = {}
         self.gagal_berturut = 0
         self.sudah_warn_gagal = False
         self.acuan_tanpa_hasil = time.time()
@@ -167,6 +201,7 @@ class Bot:
         self.stat_dmg: statistik.Pengumpul | None = None  # panel Statistics (damage per skill) yang sedang dibuka
         self.stat_dmg_pid: str | None = None
         self.stat_dmg_terkirim: set = set()  # test yang laporan damage-per-skill-nya sudah dikirim (anti dobel)
+        self.rekam: latih.Perekam | None = None  # mode train (/record_train) yang sedang berjalan
         self.pengamat_enchant = belajar.Pengamat()  # belajar otomatis tiap halaman Enchant terlihat
         self.belajar_baru: list[str] = []
         self.belajar_terakhir = 0.0
@@ -758,6 +793,8 @@ class Bot:
     def cek_enchant(self, teks: str, img, cfg_ocr: dict) -> None:
         """Halaman Enchant terlihat -> pelajari detail gem / efek set (otomatis, tanpa command).
         Hal baru dikumpulkan lalu dikirim sekali ke Telegram setelah halaman ditutup >15 detik."""
+        if self.rekam is not None and self.rekam.aktif:
+            return  # sedang /record_train: dipelajari saat rekaman diolah (supaya tidak dihitung dobel)
         if belajar.ada_enchant(teks or ""):
             try:
                 sidik_lama = self.pengamat_enchant.sidik
@@ -767,6 +804,9 @@ class Bot:
                         latih.simpan_otomatis(img, self.pid, teks, self.pengamat_enchant.terakhir)
                     except Exception as e:
                         self.log.warning("Simpan data latih otomatis gagal: %s", e)
+                s = self.pengamat_enchant.terakhir.get("set")
+                if s and s.get("nama") and s.get("level"):  # set milik karakter aktif -> untuk /saran
+                    saranbuild.catat_set_terlihat(self.pid, s["nama"], s["level"])
             except Exception as e:
                 self.log.warning("Belajar halaman Enchant gagal: %s", e)
                 return
@@ -895,6 +935,250 @@ class Bot:
         s = dict(sasaran.DEFAULT)
         s.update(self.cfg.get("sasaran_test") or {})
         return s
+
+    def p_sasaran(self, chat_id, isi):
+        try:
+            self.balas(chat_id, html.escape("\n".join(sasaran.teks_sasaran(self.sasaran_test()))))
+        except Exception as e:
+            self.balas(chat_id, f"Gagal: {html.escape(str(e))}")
+
+    def p_saran(self, chat_id, isi):
+        """/saran [nama] - saran build singkat (DPS, stat vs sasaran, prioritas batu). Salah ketik tidak apa-apa."""
+        pilih = self._pilih_karakter(chat_id, isi)
+        if not pilih:
+            return
+        pid, p = pilih[0], pilih[1]
+        try:
+            self.balas(chat_id, "\n".join(saranbuild.saran(pid, p, self.sasaran_test())))
+        except Exception as e:
+            self.log.exception("Saran build gagal")
+            self.balas(chat_id, f"Gagal: {html.escape(str(e))}")
+
+    def p_sim(self, chat_id, isi):
+        """/sim [nama] +10% pdmg +20% crit dmg - simulasi perubahan stat -> estimasi %DPS & proyeksi target."""
+        isi = isi.strip()
+        if not isi:
+            self.balas(chat_id, "Contoh:\n"
+                                "• <code>/sim +10% pdmg</code>\n"
+                                "• <code>/sim +300 matk +10% mdmg</code>\n"
+                                "• <code>/sim +20% crit dmg +15% vs medium</code>\n"
+                                "• <code>/sim gembelchan +10% final dmg</code>\n"
+                                "Stat diambil dari Detailed Stats karakter aktif (atau sebut nama di depan).")
+            return
+        # Pisahkan nama karakter opsional sebelum angka +/- pertama
+        m = re.search(r"[+-]?\d", isi)
+        nama_cari = isi[:m.start()].strip() if m else ""
+        bagian_stat = isi[m.start():].strip() if m else isi
+        pilih = self._pilih_karakter(chat_id, nama_cari)
+        if not pilih:
+            return
+        pid, p = pilih[0], pilih[1]
+        delta = rumus.parse_sim(bagian_stat)
+        if not delta:
+            self.balas(chat_id, f"Tidak bisa membaca stat dari <b>{html.escape(bagian_stat)}</b>.\n"
+                                "Contoh: <code>/sim +10% pdmg +15% vs medium</code> atau <code>/sim +300 matk</code>")
+            return
+        log = bacabuild.baca_log(pid)
+        if not log:
+            self.balas(chat_id, f"Stat <b>{self.nama_akun(p)}</b> belum tersimpan.\n"
+                                "Buka Character Info > Detailed Stats di game sekali dulu supaya simulasi akurat.")
+            return
+        gabung = {}
+        for _, s in log:
+            gabung.update(s)
+        stat_log = statistik.baca_log(pid)
+        sumber_skill = stat_log[-1].get("sumber") if stat_log else None
+        try:
+            baris = rumus.teks_simulasi(pid, p, gabung, delta, self.sasaran_test(), sumber_skill)
+            self.balas(chat_id, "\n".join(baris))
+        except Exception as e:
+            self.log.exception("Simulasi DPS gagal")
+            self.balas(chat_id, f"Gagal simulasi: {html.escape(str(e))}")
+
+    def p_kalibrasi(self, chat_id, isi):
+        """/kalibrasi - latih & cek bobot rumus damage pakai ML lokal (numpy Ridge Regression)."""
+        try:
+            with self.kunci:
+                profil_map = copy.deepcopy(self.cfg.get("daftar_profil") or {})
+            baris = rumus.teks_kalibrasi(self.sasaran_test(), profil_map)
+            self.balas(chat_id, "\n".join(baris))
+        except Exception as e:
+            self.log.exception("Kalibrasi ML lokal gagal")
+            self.balas(chat_id, f"Gagal kalibrasi: {html.escape(str(e))}")
+
+    def p_gemini_key(self, chat_id, isi, pesan: dict | None = None):
+        """/gemini_key <API_KEY> - simpan API key Gemini ke config.json & hapus pesan berisi key."""
+        if pesan and pesan.get("message_id"):
+            self.tg.hapus_pesan(chat_id, pesan["message_id"])
+        key = isi.strip()
+        if not key:
+            ada, model = gemini.ambil_cfg(self.cfg)
+            status = f"✅ sudah terpasang (model: <code>{html.escape(model)}</code>)" if ada else "❌ belum dipasang"
+            self.balas(chat_id, f"🤖 Status Gemini API: {status}\n"
+                                "Cara pasang: <code>/gemini_key AIza...</code> (pesan key otomatis dihapus).\n"
+                                "Cara hapus: <code>/gemini_key hapus</code>")
+            return
+        with self.kunci:
+            g = self.cfg.setdefault("gemini", {})
+            if key.lower() in ("hapus", "off", "reset", "kosong"):
+                g["api_key"] = ""
+                umum.simpan_config(self.cfg)
+                self.mtime_config = self._mtime()
+                self.balas(chat_id, "🗑️ API key Gemini sudah dihapus.")
+                return
+            g["api_key"] = key
+            g.setdefault("model", gemini.MODEL_BAWAAN)
+            umum.simpan_config(self.cfg)
+            self.mtime_config = self._mtime()
+        self.balas(chat_id, "✅ API key Gemini tersimpan (pesan berisi key sudah dihapus dari chat).\n"
+                            "Pakai: <code>/gemini pertanyaan</code> atau <code>/analisis</code>.")
+
+    def _selesai_loading(self, chat_id: int, msg_id: int | None, teks_html: str) -> None:
+        """Ubah pesan loading menjadi jawaban akhir (tanpa meninggalkan pesan sampah)."""
+        if msg_id and len(teks_html) <= 3900:
+            if self.tg.edit_teks(chat_id, msg_id, teks_html):
+                return
+        if msg_id:
+            self.tg.hapus_pesan(chat_id, msg_id)
+        self.balas(chat_id, teks_html)
+
+    def p_tanya(self, chat_id, isi, pesan: dict | None = None):
+        """/gemini <pertanyaan> - tanya racikan build ke Gemini dengan konteks karakter aktif."""
+        if pesan and (pesan.get("photo") or (pesan.get("reply_to_message") or {}).get("photo")):
+            self.p_analisis(chat_id, isi, pesan)
+            return
+        pertanyaan = isi.strip()
+        if not pertanyaan:
+            self.balas(chat_id, "Contoh:\n"
+                                "• <code>/gemini budget tipis, lebih worth ganti kartu atau up batu?</code>\n"
+                                "• <code>/gemini kenapa DPS susah naik lagi?</code>\n"
+                                "Bisa juga kirim foto layar dengan caption <code>/gemini</code>.")
+            return
+        api_key, model = gemini.ambil_cfg(self.cfg)
+        if not api_key:
+            self.balas(chat_id, "🤖 API key Gemini belum diisi.\n"
+                                "Kirim <code>/gemini_key API_KEY</code> dulu (pesan key otomatis dihapus).")
+            return
+        with self.kunci:
+            pid, profil = self.pid, copy.deepcopy(self.profil)
+            ts_lama, riw_lama = self.riwayat_ai.get(chat_id, (0.0, []))
+            # Reset memori obrolan kalau sudah diam > 15 menit
+            riwayat = list(riw_lama[-6:]) if (time.time() - ts_lama <= 900) else []
+        s_test = self.sasaran_test()
+
+        def _kerja():
+            msg_id = None
+            try:
+                self.tg.kirim_aksi(chat_id, "typing")
+                res = self.tg.kirim_teks(chat_id, "⏳ <i>Sebentar...</i>")
+                msg_id = (res or {}).get("message_id")
+            except Exception:
+                pass
+            try:
+                konteks = gemini.konteks_karakter(pid, profil, s_test)
+                sistem = f"{gemini.SISTEM_TANYA}\n\nData karakter aktif saat ini:\n{konteks}"
+                jawaban = gemini.tanya(api_key, pertanyaan, system=sistem, model=model, riwayat=riwayat)
+                with self.kunci:
+                    baru = (riwayat + [(pertanyaan, jawaban)])[-6:]
+                    self.riwayat_ai[chat_id] = (time.time(), baru)
+                self._selesai_loading(chat_id, msg_id, gemini.ke_html_telegram(jawaban))
+            except gemini.GeminiError as e:
+                self._selesai_loading(chat_id, msg_id, f"⚠️ {html.escape(str(e))}")
+            except Exception as e:
+                self.log.exception("Gemini /tanya gagal")
+                self._selesai_loading(chat_id, msg_id, f"⚠️ Gagal menghubungi AI: {html.escape(str(e))}")
+
+        threading.Thread(target=_kerja, daemon=True, name="gemini-tanya").start()
+
+    def p_analisis(self, chat_id, isi, pesan: dict | None = None, diam: bool = False):
+        """/analisis [catatan] atau kirim foto langsung - baca layar/foto pakai Gemini Vision."""
+        api_key, model = gemini.ambil_cfg(self.cfg)
+        if not api_key:
+            self.balas(chat_id, "🤖 API key Gemini belum diisi.\n"
+                                "Kirim <code>/gemini_key API_KEY</code> dulu (pesan key otomatis dihapus).")
+            return
+
+        # Cek apakah ada foto di pesan ini atau pesan yang di-reply
+        sumber_foto = None
+        if pesan:
+            if pesan.get("photo"):
+                sumber_foto = pesan["photo"][-1]["file_id"]
+            elif (pesan.get("reply_to_message") or {}).get("photo"):
+                sumber_foto = pesan["reply_to_message"]["photo"][-1]["file_id"]
+
+        with self.kunci:
+            pid, profil = self.pid, copy.deepcopy(self.profil)
+        s_test = self.sasaran_test()
+        catatan_user = isi.strip()
+
+        def _kerja():
+            msg_id = None
+            try:
+                self.tg.kirim_aksi(chat_id, "typing")
+                res = self.tg.kirim_teks(chat_id, "⏳ <i>Menganalisis gambar...</i>")
+                msg_id = (res or {}).get("message_id")
+            except Exception:
+                pass
+            try:
+                if sumber_foto:
+                    info = self.tg.panggil("getFile", {"file_id": sumber_foto})
+                    r = requests.get(f"https://api.telegram.org/file/bot{self.tg.token}/{info['file_path']}", timeout=60)
+                    r.raise_for_status()
+                    img_bytes = r.content
+                else:
+                    img = self.foto_game(None)
+                    if img is None:
+                        img = layar.ambil_layar_penuh(self.area_terdeteksi)
+                    img_bytes = layar.ke_jpg(img, kualitas=88)
+
+                konteks = gemini.konteks_karakter(pid, profil, s_test)
+                prompt = f"Konteks karakter aktif:\n{konteks}\n\n{gemini.PROMPT_VISION_UMUM}"
+                if catatan_user:
+                    prompt += f"\n\nFokus khusus dari pengguna: {catatan_user}"
+                jawaban = gemini.tanya_gambar(api_key, img_bytes, prompt, system=gemini.SISTEM_VISION, model=model)
+                nama = html.escape(profil.get("nick") or profil.get("nama") or pid)
+                self._selesai_loading(chat_id, msg_id, f"👁️ <b>Analisis Layar ({nama})</b>\n\n{gemini.ke_html_telegram(jawaban)}")
+            except gemini.GeminiError as e:
+                self._selesai_loading(chat_id, msg_id, f"⚠️ {html.escape(str(e))}")
+            except Exception as e:
+                self.log.exception("Gemini /analisis gagal")
+                self._selesai_loading(chat_id, msg_id, f"⚠️ Gagal analisis layar: {html.escape(str(e))}")
+
+        threading.Thread(target=_kerja, daemon=True, name="gemini-vision").start()
+
+    def p_batu(self, chat_id, isi):
+        try:
+            self.balas(chat_id, "\n".join(sasaran.saran_batu(isi.strip())))
+        except Exception as e:
+            self.balas(chat_id, f"Gagal: {html.escape(str(e))}")
+
+    def p_stat(self, chat_id, isi):
+        pilih = self._pilih_karakter(chat_id, isi)
+        if not pilih:
+            return
+        pid, p = pilih[0], pilih[1]
+        log = bacabuild.baca_log(pid)
+        if not log:
+            self.balas(chat_id, f"Stat <b>{self.nama_akun(p)}</b> belum pernah terbaca.\n"
+                                "Buka Character Info > Detailed Stats di game lalu scroll sampai bawah.")
+            return
+        gabung = {}
+        for _, s in log:
+            gabung.update(s)
+        baris = [f"📋 <b>Stat {self.nama_akun(p)}</b> (terakhir dibaca {log[-1][0]:%d/%m %H:%M})"]
+        baris += [f"{n}: <b>{html.escape(gabung[n])}</b>" for n in bacabuild.PENTING if n in gabung]
+        lain = [n for n in gabung if n not in bacabuild.PENTING]
+        baris.append(f"\n+{len(lain)} stat lain tersimpan (ras, elemen, ketahanan).")
+        try:
+            s = self.sasaran_test()
+            analisa = sasaran.analisis(gabung, s)
+            if analisa:
+                baris.append(f"\n🎯 <b>Untuk Damage Challenge</b> ({html.escape(s['ras'])}, {html.escape(s['ukuran'])}, "
+                             f"{html.escape(s['elemen'])}):")
+                baris += [html.escape(b) for b in analisa]
+        except Exception:
+            self.log.exception("Analisis sasaran gagal")
+        self.balas(chat_id, "\n".join(baris))
 
     @staticmethod
     def test_terlewat(riwayat: list[dict], hasil: ocr.HasilBaca) -> str:
@@ -1286,7 +1570,8 @@ class Bot:
         perintah = kata[0].lower().split("@")[0]
         isi = kata[1].strip() if len(kata) > 1 else ""
         # " [dev]" = dari developer, supaya /pemakaian hanya menghitung perintah Philip
-        self.log.info("Perintah: %s %s%s", perintah, isi,
+        isi_log = "***" if perintah == "/gemini_key" and isi else isi
+        self.log.info("Perintah: %s %s%s", perintah, isi_log,
                       " [dev]" if chat_id in self.dev_ids and chat_id not in self.chat_ids else "")
         m_num = re.fullmatch(r"/(\d+)", perintah)  # pintasan "/20" = "/lihat 20"
         if m_num:
@@ -1295,7 +1580,7 @@ class Bot:
             m = re.fullmatch(r"(/[a-z_]+?)(\d+)", perintah)  # salah ketik spasi: "/lihat24" = "/lihat 24"
             if m:
                 perintah, isi = m.group(1), f"{m.group(2)} {isi}".strip()
-        if perintah in ("/update", "/auto_update", "/tarik_update", "/sync_log", "/dev_mode", "/devmode", "/log", "/restart", "/dev", "/data_latih", "/pemakaian"):
+        if perintah in ("/update", "/auto_update", "/tarik_update", "/sync_log", "/siar_tutor","/dev_mode", "/devmode", "/log", "/restart", "/dev", "/data_latih", "/pemakaian"):
             if chat_id not in self.dev_ids:
                 self.balas(chat_id, "Perintah ini khusus developer.")
                 return
@@ -1303,6 +1588,7 @@ class Bot:
              "/auto_update": self.p_auto_update,
              "/tarik_update": lambda c, i: self.p_auto_update(c, "cek"),
              "/sync_log": self.p_sync_log,
+             "/siar_tutor": self.p_siar_tutor,
              "/dev_mode": self.p_dev_mode,
              "/devmode": self.p_dev_mode, "/log": self.p_log, "/restart": self.p_restart,
              "/data_latih": self.p_data_latih,
@@ -1314,20 +1600,38 @@ class Bot:
             "/help": self.p_help, "/ss": self.p_ss, "/status": self.p_status,
             "/target": self.p_target, "/job": self.p_job, "/stop": self.p_stop, "/start": self.p_start,
             "/matikan": self.p_matikan, "/shutdown": self.p_matikan,
-            "/daftar": self.p_daftar, "/list": self.p_daftar, "/lihat": self.p_lihat,
-            "/pilih": self.p_pilih, "/rapor": self.p_rapor,
+            "/daftar": self.p_daftar, "/list": self.p_daftar, "/lihat": self.p_lihat, "/pilih": self.p_pilih, "/rapor": self.p_rapor,
+            "/grafik": self.p_grafik, "/chart": self.p_grafik,
+            "/gif": self.p_gif, "/animasi": self.p_gif,
+            "/story": self.p_story, "/poster": self.p_story,
+            "/papan": self.p_papan, "/board": self.p_papan, "/antrean": self.p_papan,
+            "/rekor": self.p_rekor, "/hof": self.p_rekor, "/prestasi": self.p_rekor,
             "/input": self.p_input, "/arsip": self.p_arsip, "/batal": lambda c, i: None,
-            "/pindah": self.p_pindah, "/hapus": self.p_hapus, "/rapikan": self.p_rapikan,
-            "/hari": self.p_hari, "/ringkasan": self.p_hari, "/db": self.p_db,
-            "/tagihan": self.p_tagihan,
+            "/pindah": self.p_pindah, "/hapus": self.p_hapus, "/rapikan": self.p_rapikan, "/hari": self.p_hari, "/ringkasan": self.p_hari, "/db": self.p_db,
+            "/tagihan": self.p_tagihan, "/stat": self.p_stat,
+            "/sasaran": self.p_sasaran,
+            "/saran": self.p_saran, "/advice": self.p_saran,
+            "/sim": self.p_sim, "/simulasi": self.p_sim, "/calc": self.p_sim,
+            "/kalibrasi": self.p_kalibrasi, "/kal": self.p_kalibrasi,
+            "/gemini": lambda c, i: self.p_tanya(c, i, pesan),
+            "/tanya": lambda c, i: self.p_tanya(c, i, pesan),
+            "/ai": lambda c, i: self.p_tanya(c, i, pesan),
+            "/analisis": lambda c, i: self.p_analisis(c, i, pesan),
+            "/baca_equip": lambda c, i: self.p_analisis(c, i, pesan),
+            "/vision": lambda c, i: self.p_analisis(c, i, pesan),
+            "/gemini_key": lambda c, i: self.p_gemini_key(c, i, pesan),
+            "/batu": self.p_batu, "/saran_batu": self.p_batu, "/gem_saran": self.p_batu,
+            "/record_train": self.p_rekam, "/rekam": self.p_rekam, "/train": self.p_rekam,
+            "/stop_train": self.p_rekam_stop, "/rekam_stop": self.p_rekam_stop,
             "/cek_laptop": self.p_cek_laptop, "/cek_lemot": self.p_cek_laptop,
         }
         fungsi = peta.get(perintah)
         if fungsi is None:
             # Toleransi salah ketik untuk perintah aman (mis. "/ihat 14" -> "/lihat 14")
             aman = ("/help", "/ss", "/status", "/target", "/job", "/daftar", "/list", "/lihat",
-                    "/pilih", "/rapor", "/input", "/arsip", "/pindah", "/rapikan", "/hari",
-                    "/ringkasan", "/db", "/tagihan", "/cek_laptop", "/cek_lemot")
+                    "/pilih", "/rapor", "/grafik", "/gif", "/story", "/papan", "/rekor",
+                    "/input", "/arsip", "/pindah", "/rapikan", "/hari", "/ringkasan", "/db",
+                    "/tagihan", "/saran", "/sim", "/cek_laptop", "/cek_lemot")
             cocok = difflib.get_close_matches(perintah, aman, n=1, cutoff=0.78)
             if cocok:
                 fungsi = peta[cocok[0]]
@@ -1646,6 +1950,154 @@ class Bot:
             return
         if not self.kirim_rapor(pid, p, "Rapor - tinggal teruskan gambar ini ke pembeli", [chat_id]):
             self.balas(chat_id, f"<b>{self.nama_akun(p)}</b> belum punya hasil DPS tersimpan (atau rapor gagal dibuat, cek log).")
+
+    def p_grafik(self, chat_id, isi):
+        """/grafik [nama/nomor] - gambar grafik tren DPS 1 karakter."""
+        pilih = self._pilih_karakter(chat_id, isi)
+        if not pilih:
+            return
+        pid, p = pilih[0], pilih[1]
+        try:
+            jpg = rapor.buat_grafik(pid, p)
+        except Exception as e:
+            self.log.exception("Gagal membuat grafik")
+            self.balas(chat_id, f"Gagal membuat grafik: {html.escape(str(e))}")
+            return
+        if not jpg:
+            self.balas(chat_id, f"<b>{self.nama_akun(p)}</b> butuh minimal 2 hasil test untuk membuat grafik.")
+            return
+        self.kirim.tambah("grafik", self.tg.kirim_foto, chat_id, jpg,
+                          f"📈 Grafik progres DPS <b>{self.nama_akun(p)}</b>", "grafik.jpg")
+
+    def p_rekor(self, chat_id, _isi):
+        """/rekor - poster Hall of Fame & motivasi Philip (total klien, tembus target, top 5, streak)."""
+        try:
+            daftar = [(pid, p) for pid, p, _, _ in self._daftar_karakter()]
+            hasil = rapor.buat_hof(daftar, str(self.cfg.get("rapor_catatan_kaki") or ""))
+        except Exception as e:
+            self.log.exception("Gagal membuat Hall of Fame")
+            self.balas(chat_id, f"Gagal membuat Hall of Fame: {html.escape(str(e))}")
+            return
+        if not hasil:
+            self.balas(chat_id, "Belum ada data test tersimpan.")
+            return
+        jpg, info = hasil
+        cap = (f"🏆 <b>Hall of Fame — {html.escape(info['pangkat'])}</b>\n"
+               f"👥 {info['klien']} klien · 🎯 {info['tembus']} tembus target · "
+               f"🔥 Streak {info['streak']} hari ({info['test']} test)")
+        self.kirim.tambah("rekor", self.tg.kirim_foto, chat_id, jpg, cap, "hall_of_fame.jpg")
+
+    def p_gif(self, chat_id, isi):
+        """/gif [nama/nomor] - animasi GIF Before -> After siap forward klien / WA Story."""
+        pilih = self._pilih_karakter(chat_id, isi)
+        if not pilih:
+            return
+        pid, p = pilih[0], pilih[1]
+        if len(validasi_char.saring_riwayat(pid)[0]) < 2:
+            self.balas(chat_id, f"<b>{self.nama_akun(p)}</b> butuh minimal 2 hasil test untuk membuat animasi Sebelum vs Sesudah.")
+            return
+        self.balas(chat_id, f"🎬 Merender animasi <b>{self.nama_akun(p)}</b>...")
+        try:
+            hasil = visual.buat_gif(pid, p, str(self.cfg.get("rapor_catatan_kaki") or ""))
+        except Exception as e:
+            self.log.exception("Gagal membuat GIF")
+            self.balas(chat_id, f"Gagal membuat animasi: {html.escape(str(e))}")
+            return
+        if not hasil:
+            self.balas(chat_id, f"<b>{self.nama_akun(p)}</b> belum punya hasil DPS tersimpan.")
+            return
+        gif_bytes, r = hasil
+        cap = (f"🎬 <b>{self.nama_akun(p)}</b>: {umum.fmt(r['awal'])} → <b>{umum.fmt(r['terbaik'])}</b> "
+               f"({r['naik']:+.1f}%)".replace(".", ","))
+        self.kirim.tambah("gif", self.tg.kirim_animasi, chat_id, gif_bytes, cap, "progres_dps.gif")
+
+    def p_story(self, chat_id, isi):
+        """/story [nama/nomor] - poster vertikal 9:16 siap upload WA Status / TikTok / IG Story."""
+        pilih = self._pilih_karakter(chat_id, isi)
+        if not pilih:
+            return
+        pid, p = pilih[0], pilih[1]
+        if len(validasi_char.saring_riwayat(pid)[0]) < 2:
+            self.balas(chat_id, f"<b>{self.nama_akun(p)}</b> butuh minimal 2 hasil test untuk membuat poster Sebelum vs Sesudah.")
+            return
+        try:
+            hasil = visual.buat_story(pid, p, str(self.cfg.get("rapor_catatan_kaki") or ""))
+        except Exception as e:
+            self.log.exception("Gagal membuat Story")
+            self.balas(chat_id, f"Gagal membuat Story: {html.escape(str(e))}")
+            return
+        if not hasil:
+            self.balas(chat_id, f"<b>{self.nama_akun(p)}</b> belum punya hasil DPS tersimpan.")
+            return
+        jpg, r = hasil
+        cap = (f"📱 Poster 9:16 <b>{self.nama_akun(p)}</b> ({r['naik']:+.1f}%) — siap upload WA Status / TikTok!"
+               .replace(".", ","))
+        self.kirim.tambah("story", self.tg.kirim_foto, chat_id, jpg, cap, "story_dps.jpg")
+
+    def p_papan(self, chat_id, _isi):
+        """/papan - dashboard Kanban visual antrean orderan (Prioritas Kerja | Siap Ditagih | Lunas)."""
+        try:
+            daftar = [(pid, p) for pid, p, _, _ in self._daftar_karakter()]
+            hasil = visual.buat_papan(daftar, str(self.cfg.get("rapor_catatan_kaki") or ""))
+        except Exception as e:
+            self.log.exception("Gagal membuat papan")
+            self.balas(chat_id, f"Gagal membuat papan: {html.escape(str(e))}")
+            return
+        if not hasil:
+            self.balas(chat_id, "Belum ada data klien tersimpan.")
+            return
+        jpg, info = hasil
+        cap = (f"📋 <b>Papan Antrean Orderan</b>\n"
+               f"🟠 {info['proses']} Prioritas Kerja · 🟢 {info['siap']} Siap Ditagih · 🔵 {info['lunas']} Lunas")
+        self.kirim.tambah("papan", self.tg.kirim_foto, chat_id, jpg, cap, "papan_orderan.jpg")
+
+    def p_siar_tutor(self, chat_id, _isi):
+        """(Dev) Kirim tutorial singkat fitur baru + contoh nyata (/papan & /gif) ke Philip + dev."""
+        daftar = [(pid, p) for pid, p, _, _ in self._daftar_karakter()]
+        kaki = str(self.cfg.get("rapor_catatan_kaki") or "")
+        teks = (
+            "🚀 <b>Update Fitur Baru Bot DPS Philip!</b>\n\n"
+            "Biar kerja makin cepat & konten promosi makin keren, ini perintah baru yang bisa langsung dicoba:\n\n"
+            "1️⃣ <b>/papan</b> — Papan antrean orderan visual (langsung kelihatan mana akun yang paling dekat target & mana yang siap ditagih)\n"
+            "2️⃣ <b>/gif</b> (atau <code>/gif 2</code>) — Animasi Before → After otomatis, tinggal forward ke klien / WA Story\n"
+            "3️⃣ <b>/story</b> (atau <code>/story 2</code>) — Poster vertikal 9:16 siap upload WA Status / TikTok\n"
+            "4️⃣ <b>/rapor</b> — Desain rapor baru + grafik kurva progres & Rank Badge\n"
+            "5️⃣ <b>/rekor</b> — Poster Hall of Fame & Streak kamu\n"
+            "6️⃣ <b>/sim +10% pdmg</b> — Simulasi kenaikan DPS sebelum ganti build (bisa gabung: <code>/sim +300 matk +15% vs medium</code>)\n"
+            "7️⃣ <b>/saran</b> &amp; <b>/db</b> — Sekarang ada prioritas stat, Affix/Stunt, Pet, Rune, Apocalypse, dan Refine!\n\n"
+            "👇 Di bawah ini contoh langsung dari datamu:"
+        )
+        self.siarkan_teks(teks)
+        # Kirim contoh /papan
+        try:
+            papan = visual.buat_papan(daftar, kaki)
+            if papan:
+                jpg, _ = papan
+                for cid in self.penerima:
+                    self.kirim.tambah("tutor-papan", self.tg.kirim_foto, cid, jpg,
+                                      "📋 Contoh <b>/papan</b> — cek antrean & prioritas kerja tiap hari", "papan.jpg")
+        except Exception:
+            self.log.exception("Gagal kirim contoh papan")
+        # Cari 1 klien dengan kenaikan bagus + punya foto untuk contoh /gif
+        calon = None
+        for pid, p in daftar:
+            if pid == "akun1":
+                continue
+            ok = catatan.baca_ok(pid)
+            if len(ok) >= 3 and ok[-1]["dps"] > ok[0]["dps"]:
+                calon = (pid, p)
+                break
+        if calon:
+            try:
+                g = visual.buat_gif(calon[0], calon[1], kaki)
+                if g:
+                    gif_bytes, _ = g
+                    for cid in self.penerima:
+                        self.kirim.tambah("tutor-gif", self.tg.kirim_animasi, cid, gif_bytes,
+                                          f"🎬 Contoh <b>/gif</b> ({self.nama_akun(calon[1])}) — tinggal forward ke klien!",
+                                          "contoh_progres.gif")
+            except Exception:
+                self.log.exception("Gagal kirim contoh gif")
 
     def p_lihat(self, chat_id, isi):
         pilih = self._pilih_karakter(chat_id, isi)
@@ -2075,6 +2527,50 @@ class Bot:
                      "lalu ketik /job ini lagi supaya ikonnya saya ingat.)")
         self.balas(chat_id, teks)
 
+    def p_rekam(self, chat_id, isi):
+        """Mode train: simpan gambar jendela game tiap kali layar berubah, sampai /stop."""
+        if self.rekam is not None and self.rekam.aktif:
+            self.balas(chat_id, f"📼 Mode train sudah jalan ({self.rekam.jumlah} gambar). Ketik /stop untuk berhenti.")
+            return
+        if not str(self.cfg.get("judul_jendela_game") or "").strip() or self.foto_game(None) is None:
+            self.balas(chat_id, "⚠️ Jendela game tidak ditemukan (belum dibuka / di-minimize). Buka gamenya dulu.")
+            return
+        self.rekam = latih.Perekam(lambda: self.foto_game(None))
+        self.rekam.mulai_rekam()
+        self._pantau_rekam(self.rekam, chat_id)
+        self.log.info("Mode train mulai: %s", self.rekam.folder)
+        self.balas(chat_id, "📼 <b>Mode train AKTIF</b>\nSilakan buka halaman di game: Enchant (tekan lama tiap gem), "
+                            "Insert Card, Character Info > Detailed Stats, Skills, dll.\n"
+                            "Gambar hanya disimpan saat layar berubah. Bot tidak menyentuh game.\n"
+                            f"Ketik /stop kalau sudah. (Otomatis berhenti setelah {latih.MAKS_MENIT} menit.)")
+
+    def _pantau_rekam(self, rekam: latih.Perekam, chat_id: int) -> None:
+        """Kalau rekaman berhenti sendiri (batas waktu / jumlah), tetap diolah dan dikabari."""
+        def tunggu():
+            rekam._thread.join()
+            if not getattr(rekam, "_diolah", False):
+                self._selesai_rekam(rekam, chat_id)
+        threading.Thread(target=tunggu, daemon=True, name="tunggu-rekam").start()
+
+    def _selesai_rekam(self, rekam: latih.Perekam, chat_id: int) -> None:
+        if getattr(rekam, "_diolah", False):
+            return
+        rekam._diolah = True
+        try:
+            r = rekam.olah(self.cfg["ocr"])
+        except Exception as e:
+            self.log.exception("Gagal mengolah rekaman train")
+            self.balas(chat_id, f"⚠️ Rekaman tersimpan, tapi gagal diolah: {html.escape(str(e))}")
+            return
+        hal = "\n".join(f"   • {html.escape(k)}: {v} gambar" for k, v in r["halaman"].items()) or "   (kosong)"
+        menit = r["durasi_detik"] // 60
+        self.log.info("Mode train selesai: %s gambar, %s", r["jumlah_gambar"], rekam.folder)
+        self.balas(chat_id, f"📼 <b>Mode train selesai</b> ({html.escape(r['alasan_berhenti'] or 'dihentikan')})\n"
+                            f"⏱ {menit} menit {r['durasi_detik'] % 60} detik, {r['jumlah_gambar']} gambar "
+                            f"({latih.ukuran_mb(rekam.folder):.0f} MB)\n{hal}\n"
+                            f"📁 <code>data/_latih/{rekam.folder.name}</code>\n"
+                            + self.teks_belajar(r.get("belajar") or [], r.get("dibaca_enchant", 0)))
+
     @staticmethod
     def teks_belajar(baris: list[str], dibaca: int) -> str:
         if baris:
@@ -2087,7 +2583,21 @@ class Bot:
         return ("ℹ️ Tidak ada layar Enchant yang terbaca. Untuk mengajari bot: buka Enchant, "
                 "tekan lama ikon gem (detail gem), dan pilih equipment yang set-nya aktif.")
 
+    def p_rekam_stop(self, chat_id, isi):
+        rekam = self.rekam
+        if rekam is None or not rekam.aktif:
+            self.balas(chat_id, "Mode train tidak sedang jalan. Mulai dengan /record_train")
+            return
+        rekam.hentikan("dihentikan dengan /stop")
+        self.rekam = None
+        self.balas(chat_id, f"⏹ Mode train berhenti ({rekam.jumlah} gambar). Sedang dibaca, ringkasan menyusul... "
+                            "Pemantauan DPS tetap jalan.")
+        # Pengolahan dijalankan oleh _pantau_rekam (yang menunggu perekam selesai), supaya tidak dobel.
+
     def p_stop(self, chat_id, isi):
+        if self.rekam is not None and self.rekam.aktif:
+            self.p_rekam_stop(chat_id, isi)  # saat mode train jalan, /stop = matikan mode train saja
+            return
         self.jeda = True
         self.balas(chat_id, "⏸ Pemantauan dijeda. Ketik /start untuk lanjut.")
 
