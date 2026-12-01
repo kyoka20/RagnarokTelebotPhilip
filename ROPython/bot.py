@@ -165,11 +165,12 @@ class Bot:
         self.job_cek_terakhir = 0.0
         self.nick_cek_terakhir = 0.0
         self.nama_cek_terakhir = 0.0
-        self.nama_calon: str | None = None  # nama karakter lain yang baru 1x terlihat di tengah layar
+        self.nama_calon: tuple | None = None  # (kunci, teks, berapa kali) nama karakter lain di tengah layar
         self.ikon_terakhir, self.ikon_waktu = None, 0.0
         self.isian: dict[int, dict] = {}  # /input yang sedang berjalan, per chat
         self.ragu: dict[int, int] = {}  # DPS yang Total-nya belum cocok -> berapa kali terbaca
         self.hasil_terakhir: dict | None = None  # hasil DPS terakhir yang disimpan (untuk /pindah)
+        self.antrean_tunggu: list[dict] = []  # hasil di _tunggu_karakter yang menunggu profil aslinya terbaca
         self.afk_mulai: datetime | None = None  # sejak kapan jendela game tidak disentuh (untuk /hari)
         self.aktif_di_game = datetime.now().replace(microsecond=0)  # terakhir mouse/keyboard dipakai di game
         self.saran_jeda: dict[str, datetime] = {}  # kapan saran "⏳ lama tidak naik" terakhir dikirim, per karakter
@@ -370,10 +371,10 @@ class Bot:
             self.keadaan = "layar hasil tidak tampil"
             self.gagal_berturut, self.sudah_warn_gagal = 0, False
             self.cek_tanpa_hasil(area)
-            self.cek_status(hasil.teks, img, cfg_ocr)
-            self.cek_enchant(hasil.teks, img, cfg_ocr)
             self.cek_info_karakter(hasil.teks, cfg_ocr)
             self.cek_nama_karakter(cfg_ocr)
+            self.cek_status(hasil.teks, img, cfg_ocr)
+            self.cek_enchant(hasil.teks, img, cfg_ocr)
             self.cek_job(cfg_ocr)
             return
         if hasil.dps is None:
@@ -417,34 +418,59 @@ class Bot:
             hasil2.rekor = hasil.rekor
         self.kunci_terakhir = kunci
         self.ragu.clear()
-        pid, profil, peringatan = self.cocokkan_rekor(pid, profil, hasil2)
-        self.hasil_baru(pid, profil, hasil2, img2, area, peringatan)
+        foto_cek = self.frame_hasil or img2
+        pid, profil, peringatan, asal_pid = self.cocokkan_rekor(pid, profil, hasil2, foto_cek)
+        self.hasil_baru(pid, profil, hasil2, img2, area, peringatan, asal_pid=asal_pid)
 
     @staticmethod
     def _rekor_terakhir(pid: str) -> int | None:
         return validasi_char.rekor_valid_terakhir(pid)
 
-    def cocokkan_rekor(self, pid: str, profil: dict, hasil: ocr.HasilBaca) -> tuple[str, dict, str]:
-        """Jika angka 'Highest Solo DMG Record' cocok persis dengan profil lain -> pindah otomatis ke profil itu.
-        Tidak menahan hasil atau mengirim peringatan spam (hasil selalu masuk & terkirim normal seperti biasa)."""
+    def cocokkan_rekor(self, pid: str, profil: dict, hasil: ocr.HasilBaca,
+                       foto_layar=None) -> tuple[str, dict, str, str]:
+        """Layar hasil tidak menampilkan nama/ID karakter, tapi angka 'Highest Solo DMG Record'
+        milik satu karakter (tidak pernah bisa turun) + sprite karakter di sisi kiri panel.
+        1. Jika Rekor cocok persis dengan 1 profil lain -> pindah otomatis ke profil itu.
+        2. Jika Rekor/sprite jelas BUKAN milik karakter aktif (`cek_cocok` False) -> JANGAN campur ke
+           profil aktif; arahkan ke `_tunggu_karakter` sambil tetap mengirim laporan DPS + foto normal,
+           dan otomatis dipindahkan begitu karakter aslinya terbaca (nama hijau / Character Info)."""
         r = hasil.rekor
+        vec_baru = validasi_char.sidik_karakter(foto_layar) if foto_layar is not None else None
         with self.kunci:
             rekor_aktif = self._rekor_terakhir(pid)
             if r and hasil.total is not None and hasil.total < r:
                 if rekor_aktif == r:
-                    return pid, profil, ""
+                    return pid, profil, "", ""
                 cocok = [k for k in self.cfg["profil"]
                          if k != pid and k != "akun1" and not self._profil_pet_palsu(self.cfg["profil"][k])
                          and self._rekor_terakhir(k) == r]
                 if len(cocok) == 1:
                     lama = self.nama_akun(profil)
                     self._aktifkan_profil(cocok[0])
-                    pid, profil = cocok[0], self.cfg["profil"][cocok[0]]
+                    pid, profil = cocok[0], copy.deepcopy(self.cfg["profil"][cocok[0]])
                     self.log.info("Rekor %s cocok dengan profil %s -> pindah otomatis dari %s",
                                   r, pid, lama)
                     return pid, profil, (f"🔄 Otomatis pindah dari <b>{lama}</b>: angka Rekor di layar "
-                                         f"sama dengan rekor terakhir <b>{self.nama_akun(profil)}</b>.")
-        return pid, profil, ""
+                                         f"sama dengan rekor terakhir <b>{self.nama_akun(profil)}</b>."), ""
+
+            if pid != "akun1":
+                ref_vecs = validasi_char.sidik_profil(pid, maks=3) if vec_baru is not None else []
+                ok, alasan = validasi_char.cek_cocok(r, hasil.total, rekor_aktif, vec_baru, ref_vecs)
+                if not ok:
+                    nama_aktif = self.nama_akun(profil)
+                    self.log.warning("Hasil DPS %s dipisah ke %s (bukan milik %s: %s)",
+                                     hasil.dps, validasi_char.PID_TUNGGU, pid, alasan)
+                    profil_tunggu = {
+                        "nama": f"Belum dikenali (bukan {profil.get('nick') or profil.get('nama') or pid})",
+                        "nick": "",
+                        "job": "",
+                        "target": profil.get("target"),
+                    }
+                    peringatan = (f"⚠️ <b>Tidak dimasukkan ke {nama_aktif}</b> ({html.escape(alasan)}).\n"
+                                  "👉 Buka Character Info / tunggu nama hijau terbaca agar otomatis masuk ke profil aslinya, "
+                                  "atau ketik <code>/pindah NamaKarakter</code>.")
+                    return validasi_char.PID_TUNGGU, profil_tunggu, peringatan, pid
+        return pid, profil, "", ""
 
     def baca_layar(self, profil: dict, cfg_ocr: dict):
         """Screenshot + OCR. Mengembalikan (hasil, gambar bagian hasil, area di layar).
@@ -551,15 +577,16 @@ class Bot:
         return img
 
     def hasil_baru(self, pid: str, profil: dict, hasil: ocr.HasilBaca, img, area: dict | None = None,
-                   peringatan: str = "") -> None:
+                   peringatan: str = "", asal_pid: str = "") -> None:
         waktu = datetime.now()
+        ditahan = (pid == validasi_char.PID_TUNGGU)
         mulai = catatan.sesi_mulai(pid)
-        lama = catatan.baca_ok(pid, mulai)
+        lama = [] if ditahan else catatan.baca_ok(pid, mulai)
         # SEMUA hasil disimpan. Pembanding = DPS terbaik di sesi ini.
         dps_lama = max(d["dps"] for d in lama) if lama else None
         dps, target = hasil.dps, int(profil.get("target") or 0)
         nama = self.nama_akun(profil)
-        karakter = self.teks_karakter(profil)
+        karakter = self.teks_karakter(profil, catatan_ragu=not ditahan)
 
         # Foto = gambar jendela game yang SAMA dengan saat angka dibaca (pasti layar hasil).
         # Dulu diambil ulang, sehingga kalau layar hasil cepat ditutup yang terfoto malah layar loading.
@@ -596,8 +623,8 @@ class Bot:
             baris.append(f"🎯 Target: {umum.fmt(target)} ✅ tercapai (lebih {umum.fmt(dps - target)})")
         else:
             baris.append(f"🎯 Target: {umum.fmt(target)} (kurang {umum.fmt(target - dps)})")
-        riwayat = catatan.baca_ok(pid)
-        if not riwayat and self.cfg.get("perkiraan_puncak", True):
+        riwayat = [] if ditahan else catatan.baca_ok(pid)
+        if not ditahan and not riwayat and self.cfg.get("perkiraan_puncak", True):
             try:  # test PERTAMA karakter ini: perkiraan puncak dari pola karakter lain (info saja)
                 with self.kunci:
                     pids = list(self.cfg["profil"])
@@ -611,33 +638,38 @@ class Bot:
         baris.append(f"🕒 {waktu:%d/%m/%Y %H:%M:%S}")
         if peringatan:
             baris.append(peringatan)
-        terlewat = self.test_terlewat(riwayat, hasil)
-        if terlewat:
-            baris.append(terlewat)
-        try:
-            if self.status_kumpul is not None:
-                self.simpan_status()  # halaman Status baru saja dibuka sebelum test ini
-            baris += bacabuild.perubahan(pid, riwayat[-1]["waktu"] if riwayat else None, waktu,
-                                         set(sasaran.stat_sasaran(self.sasaran_test())[1]))
-        except Exception:
-            self.log.exception("Gagal membandingkan stat (laporan tetap dikirim)")
-        try:
-            ingat = self.catat_stat_test(pid, waktu, dps, hasil.total, riwayat)
-            if ingat:
-                baris.append(ingat)
-        except Exception:
-            self.log.exception("Gagal mencatat stat per test (laporan tetap dikirim)")
-        if self.cfg.get("saran_otomatis", True):
+        if ditahan:
+            # Jangan simpan stat karakter asing ke profil lama (asal_pid).
+            if self.status_kumpul is not None and self.status_pid == asal_pid:
+                self.status_kumpul, self.status_pid, self.status_sidik = None, None, None
+        else:
+            terlewat = self.test_terlewat(riwayat, hasil)
+            if terlewat:
+                baris.append(terlewat)
             try:
-                terakhir = self.saran_jeda.get(pid)
-                boleh = terakhir is None or waktu - terakhir >= timedelta(minutes=30)
-                s = saran.buat(riwayat, dps, hasil.total, hasil.rekor, waktu, target, boleh)
-                if any(b.startswith("⏳") for b in s):
-                    self.saran_jeda[pid] = waktu
-                if s:
-                    baris.append(saran.teks(s))
+                if self.status_kumpul is not None:
+                    self.simpan_status()  # halaman Status baru saja dibuka sebelum test ini
+                baris += bacabuild.perubahan(pid, riwayat[-1]["waktu"] if riwayat else None, waktu,
+                                             set(sasaran.stat_sasaran(self.sasaran_test())[1]))
             except Exception:
-                self.log.exception("Gagal membuat saran (laporan tetap dikirim)")
+                self.log.exception("Gagal membandingkan stat (laporan tetap dikirim)")
+            try:
+                ingat = self.catat_stat_test(pid, waktu, dps, hasil.total, riwayat)
+                if ingat:
+                    baris.append(ingat)
+            except Exception:
+                self.log.exception("Gagal mencatat stat per test (laporan tetap dikirim)")
+            if self.cfg.get("saran_otomatis", True):
+                try:
+                    terakhir = self.saran_jeda.get(pid)
+                    boleh = terakhir is None or waktu - terakhir >= timedelta(minutes=30)
+                    s = saran.buat(riwayat, dps, hasil.total, hasil.rekor, waktu, target, boleh)
+                    if any(b.startswith("⏳") for b in s):
+                        self.saran_jeda[pid] = waktu
+                    if s:
+                        baris.append(saran.teks(s))
+                except Exception:
+                    self.log.exception("Gagal membuat saran (laporan tetap dikirim)")
 
         # 1) Report teks DULU (kecil, sampai dalam ~1 detik), 2) baru simpan & kirim foto.
         if kirim:
@@ -650,13 +682,20 @@ class Bot:
             self.log.error("Gagal simpan gambar: %s", e)
             nama_file = ""
         # Karakter sudah pasti benar kalau angka Rekor cocok (sama dengan rekor terakhirnya / pindah otomatis).
-        yakin = bool(peringatan.startswith("🔄")
-                     or (hasil.rekor and self._rekor_terakhir(pid) == hasil.rekor))
-        catatan.tambah(pid, "ok", dps, hasil.total, hasil.rekor, nama_file, waktu=waktu)
+        yakin = (not ditahan) and bool(peringatan.startswith("🔄")
+                                       or (hasil.rekor and self._rekor_terakhir(pid) == hasil.rekor))
+        catatan.tambah(pid, "ok", dps, hasil.total, hasil.rekor, nama_file,
+                       keterangan=(f"ditahan dari {asal_pid}" if ditahan else ""), waktu=waktu)
         # Diingat untuk /pindah (kalau ternyata ini hasil karakter lain yang belum dibuka info-nya).
-        self.hasil_terakhir = {"pid": pid, "waktu": waktu.strftime(catatan.FORMAT_WAKTU), "dps": dps,
+        waktu_str = waktu.strftime(catatan.FORMAT_WAKTU)
+        self.hasil_terakhir = {"pid": pid, "waktu": waktu_str, "dps": dps,
                                "total": hasil.total, "yakin": yakin,
+                               "ditahan": ditahan, "asal_pid": asal_pid,
                                "jam": time.time()}
+        if ditahan:
+            self.antrean_tunggu.append({"waktu": waktu_str, "dps": dps, "asal_pid": asal_pid, "jam": time.time()})
+            if len(self.antrean_tunggu) > 20:
+                self.antrean_tunggu = self.antrean_tunggu[-20:]
         self.log.info("[%s] DPS %s disimpan (terbaik sebelumnya %s, target %s)", profil["nama"], umum.fmt(dps),
                       umum.fmt(dps_lama), umum.fmt(target))
         if not kirim:
@@ -673,7 +712,7 @@ class Bot:
             except Exception as e:
                 self.log.warning("Screenshot layar penuh gagal: %s", e)
         self.siarkan_foto(f"📸 {nama} - DPS {umum.fmt(dps)} ({waktu:%H:%M:%S})", foto, penting=True)
-        if tembus and self.cfg.get("rapor_otomatis_saat_target", True):
+        if not ditahan and tembus and self.cfg.get("rapor_otomatis_saat_target", True):
             self.kirim_rapor(pid, profil, "🎯 Target tembus! Rapor siap diteruskan ke pembeli")
 
     def kirim_rapor(self, pid: str, profil: dict, judul: str, ke: list[int] | None = None) -> bool:
@@ -946,51 +985,153 @@ class Bot:
         nick, id_game = info
         self.karakter_terlihat(nick, id_game)
 
+    @staticmethod
+    def _mirip_nick(a: str, b: str) -> float:
+        a, b = ocr._norm(a), ocr._norm(b)
+        if not a or not b:
+            return 0.0
+        return 1.0 if a == b else difflib.SequenceMatcher(None, a, b).ratio()
+
+    def _profil_dari_nick(self, teks: str, aktif: str) -> tuple[str | None, float]:
+        """Profil yang nick-nya paling mirip `teks` (profil aktif / yang punya ID didahulukan; pet dilewati)."""
+        terbaik: tuple[str | None, float] = (None, 0.0)
+        with self.kunci:
+            urut = sorted(self.cfg["profil"].items(),
+                          key=lambda kp: (kp[0] != aktif, not kp[1].get("id_game")))
+            for k, p in urut:
+                if self._profil_pet_palsu(p):
+                    continue
+                s = self._mirip_nick(teks, str(p.get("nick") or ""))
+                if s > terbaik[1]:
+                    terbaik = (k, s)
+        return terbaik
+
+    def _pindahkan_tunggu(self, pid: str, nick: str) -> str:
+        """Pindahkan semua hasil tertahan (<1 jam, asal != pid) dari `_tunggu_karakter` ke `pid`.
+        Panggil di dalam `self.kunci`."""
+        sekarang = time.time()
+        sisa: list[dict] = []
+        dipindah: list[dict] = []
+        for item in self.antrean_tunggu:
+            if sekarang - item["jam"] > 60 * 60:
+                continue
+            if item.get("asal_pid") != pid and catatan.pindah_hasil(validasi_char.PID_TUNGGU, pid, item["waktu"]):
+                dipindah.append(item)
+            else:
+                sisa.append(item)
+        self.antrean_tunggu = sisa
+        h = self.hasil_terakhir
+        if h and h.get("ditahan") and h.get("pid") == validasi_char.PID_TUNGGU and pid != h.get("asal_pid"):
+            if dipindah or (sekarang - h["jam"] <= 60 * 60
+                            and catatan.pindah_hasil(validasi_char.PID_TUNGGU, pid, h["waktu"])):
+                if not dipindah:
+                    dipindah.append(h)
+                h["pid"] = pid
+                h["ditahan"] = False
+                h["yakin"] = True
+        if not dipindah:
+            return ""
+        self.target_tercapai.pop(pid, None)
+        if len(dipindah) == 1:
+            it = dipindah[0]
+            self.log.info("Hasil tertahan DPS %s (%s) otomatis masuk ke %s", it["dps"], it["waktu"], pid)
+            return (f"✅ Hasil DPS <b>{umum.fmt(it['dps'])}</b> ({it['waktu'][11:]}) yang tadi dipisah "
+                    f"otomatis dimasukkan ke <b>{html.escape(nick)}</b>.")
+        self.log.info("%d hasil tertahan otomatis masuk ke %s", len(dipindah), pid)
+        return (f"✅ <b>{len(dipindah)} hasil DPS</b> yang tadi dipisah otomatis dimasukkan ke "
+                f"<b>{html.escape(nick)}</b>.")
+
     def cek_nama_karakter(self, cfg_ocr: dict) -> None:
-        """Tiap 10 detik (saat layar hasil tidak tampil): baca nama karakter di tengah layar game.
-        Kalau itu karakter LAIN yang sudah dikenal (ada di /daftar), pindah otomatis.
-        Harus terlihat 2x berturut-turut, dan nama karakter aktif tidak boleh ikut terlihat
-        (supaya tidak pindah gara-gara pemain lain lewat)."""
-        if time.time() - self.nama_cek_terakhir < 6:
+        """Tiap 6 detik (saat layar hasil tidak tampil): baca nama hijau di bawah karakter kita.
+        - Nama karakter aktif terlihat -> diam.
+        - Nama karakter LAIN yang sudah dikenal -> pindah otomatis (2x berturut-turut, diam-diam).
+        - Nama BARU (bukan pet) -> otomatis buat profil karakter baru (3x berturut-turut).
+        Saat ada calon, dicek ulang tiap 2 detik."""
+        if time.time() - self.nama_cek_terakhir < (2 if self.nama_calon else 6):
             return
         if self.afk_mulai is not None:
             return  # AFK (game tidak disentuh): ganti karakter mustahil -> hemat CPU, tidak OCR tiap 6 detik
         self.nama_cek_terakhir = time.time()
-        with self.kunci:
-            aktif = self.pid
-            # Hanya karakter asli (punya ID game) dan bukan nama pet (Dusk, Alice, Squidgitte, dll.)
-            # yang boleh dicocokkan dari nama hijau di layar.
-            urut = sorted(self.cfg["profil"].items(), key=lambda kp: (kp[0] == aktif, bool(kp[1].get("id_game"))))
-            per_nick = {str(p.get("nick") or "").lower(): k for k, p in urut
-                        if p.get("nick") and p.get("id_game") and not job.adalah_nama_pet(str(p.get("nick")))}
-            nicks = {k: str(self.cfg["profil"][k]["nick"]) for k in per_nick.values()}
         img = self.foto_game(None)
         if img is None:
             return
         try:
-            terlihat = job.nama_di_tengah(img, cfg_ocr, nicks)
+            semua = job.baca_nama_tengah(img, cfg_ocr)
         except Exception as e:
             self.log.warning("Baca nama karakter gagal: %s", e)
             return
-        lain = terlihat - {aktif}
-        if aktif in terlihat or len(lain) != 1:
+        if not semua:
+            return
+        with self.kunci:
+            aktif, nick_aktif = self.pid, str(self.profil.get("nick") or "")
+        if nick_aktif and any(self._mirip_nick(t, nick_aktif) >= 0.8 for t in semua):
             self.nama_calon = None
             return
-        pid = lain.pop()
-        if pid != self.nama_calon:
-            self.nama_calon = pid
+        teks = semua[0]  # huruf paling besar = nama karakter kita (pet sudah disaring)
+        if job.adalah_nama_pet(teks):
+            self.nama_calon = None
             return
+        pid, skor = self._profil_dari_nick(teks, aktif)
+        if pid == aktif and skor >= 0.8:
+            self.nama_calon = None
+            return
+        if skor >= 0.85 and pid is not None:
+            kunci, butuh = pid, 2
+        elif skor >= 0.7:
+            self.nama_calon = None  # mirip nick lain tapi ragu: jangan bikin karakter baru
+            return
+        else:
+            kunci, butuh = "baru:" + ocr._norm(teks), 3
+        c = self.nama_calon
+        sama = c and (c[0] == kunci or (kunci.startswith("baru:") and c[0].startswith("baru:")
+                                        and self._mirip_nick(c[0][5:], kunci[5:]) >= 0.85))
+        self.nama_calon = (c[0], c[1], c[2] + 1) if sama else (kunci, teks, 1)
+        if self.nama_calon[2] < butuh:
+            return
+        teks = self.nama_calon[1]
         self.nama_calon = None
-        with self.kunci:
-            p = self.cfg["profil"][pid]
-            nick, id_game = str(p.get("nick")), str(p.get("id_game") or "")
-        self.log.info("Nama karakter di layar: %s -> pindah profil", nick)
-        if id_game:
-            self.karakter_terlihat(nick, id_game)
+        if not kunci.startswith("baru:") and pid is not None:
+            with self.kunci:
+                p = self.cfg["profil"][pid]
+                nick, id_game = str(p.get("nick")), str(p.get("id_game") or "")
+            self.log.info("Nama karakter di layar: %s -> pindah profil %s", teks, pid)
+            if id_game:
+                self.karakter_terlihat(nick, id_game)
+                return
+            with self.kunci:
+                self._aktifkan_profil(pid)
+                kabar_tunggu = self._pindahkan_tunggu(pid, nick)
+            if kabar_tunggu:
+                self.siarkan_teks(kabar_tunggu)
             return
+        self.karakter_baru_dari_nama(teks)
+
+    def karakter_baru_dari_nama(self, nick: str) -> None:
+        """Nama hijau yang belum dikenal terbaca stabil = ganti ke karakter baru.
+        ID game belum diketahui; terisi sendiri kalau nanti Character Info atau /input dibuka."""
         with self.kunci:
+            pid_lama, aktif = self.pid, self.profil
+            if not aktif.get("nick") and not aktif.get("id_game") and not catatan.baca_ok(pid_lama):
+                aktif["nick"] = nick
+                self.simpan()
+                self.log.info("Nick profil %s terbaca di layar: %s", pid_lama, nick)
+                return
+            pid = umum.id_profil(nick)
+            n = 2
+            while pid in self.cfg["profil"]:
+                pid, n = f"{umum.id_profil(nick)}_{n}", n + 1
+            baru = copy.deepcopy(umum.PROFIL_DEFAULT)
+            baru.update(nama=nick, nick=nick, id_game="", target=aktif.get("target"),
+                        label=aktif.get("label", "DMG Per Second"), area=aktif.get("area"), dari_nama=True)
+            self.cfg["profil"][pid] = baru
             self._aktifkan_profil(pid)
-        # Ganti karakter cukup diam-diam (tidak dikabari ke Telegram, permintaan Philip: jangan spam).
+            kabar_tunggu = self._pindahkan_tunggu(pid, nick)
+        self.log.info("Nama baru di layar: %s -> profil baru %s", nick, pid)
+        pesan = (f"🔄 <b>Karakter baru: {html.escape(nick)}</b> (terbaca di layar)\n"
+                 "👉 Isi job & data pembeli: /input  |  Kalau salah: /pilih")
+        if kabar_tunggu:
+            pesan += "\n\n" + kabar_tunggu
+        self.siarkan_teks(pesan)
 
     def _aktifkan_profil(self, pid: str) -> None:
         """Pindah ke profil lain (panggil di dalam self.kunci)."""
@@ -1007,9 +1148,12 @@ class Bot:
         ke catatan karakter itu (dibuat baru kalau belum pernah ada). Kunci = ID game."""
         with self.kunci:
             pid_lama, aktif = self.pid, self.profil
+            punya_id = next((k for k, p in self.cfg["profil"].items() if p.get("id_game") == id_game), None)
             sama = (aktif.get("id_game") == id_game
-                    or (not aktif.get("id_game") and aktif.get("nick") in ("", None, nick)))
+                    or (not aktif.get("id_game") and punya_id is None
+                        and (not aktif.get("nick") or self._mirip_nick(aktif["nick"], nick) >= 0.8)))
             if sama:
+                diam = bool(aktif.pop("dari_nama", None))
                 if aktif.get("nick") == nick and aktif.get("id_game") == id_game:
                     return
                 if aktif.get("nick") and aktif.get("id_game") == id_game:
@@ -1022,10 +1166,13 @@ class Bot:
                     return
                 aktif["nick"], aktif["id_game"] = nick, id_game
                 self.simpan()
+                if diam:
+                    self.log.info("ID %s terisi untuk profil %s (%s)", id_game, pid_lama, nick)
+                    return
                 pesan = (f"👤 Nick terbaca: <b>{html.escape(nick)}</b> (ID {id_game})\n"
                          "Mulai sekarang tampil sebagai Akun di laporan.")
             else:
-                pid = next((k for k, p in self.cfg["profil"].items() if p.get("id_game") == id_game), None)
+                pid = punya_id
                 if pid is None:
                     pid = umum.id_profil(nick)
                     if pid in self.cfg["profil"]:
@@ -1042,34 +1189,32 @@ class Bot:
                     lanjut = ("Catatan lama dilanjutkan. DPS terakhir: "
                               f"{umum.fmt(data[-1]['dps'])}" if data else "Catatan lama dilanjutkan.")
                 self._aktifkan_profil(pid)
+                # Profil sementara dari nama di layar ternyata karakter lama (ber-ID): buang kalau masih kosong.
+                if (aktif.get("dari_nama") and not aktif.get("id_game") and not catatan.baca_ok(pid_lama)
+                        and self._mirip_nick(str(aktif.get("nick") or ""), nick) >= 0.7):
+                    self.cfg["profil"].pop(pid_lama, None)
+                    self.simpan()
+                    self.log.info("Profil sementara %s digabung ke %s", pid_lama, pid)
                 # Pindah ke karakter lama = diam-diam (jangan spam). Hanya dikabari kalau karakter baru
                 # (perlu /input) atau hasil DPS terakhir mungkin salah masuk karakter.
                 pesan = ""
                 if lanjut.startswith("Karakter baru"):
                     pesan = (f"🔄 <b>Karakter baru: {html.escape(nick)}</b> (ID {id_game})\n{lanjut}\n"
                              "Lihat semua karakter: /daftar")
-                h = self.hasil_terakhir
-                # Jika ada hasil yang tadi ditahan karena beda karakter, otomatis masukkan ke karakter ini!
-                if (h and h.get("ditahan") and h.get("pid") == validasi_char.PID_TUNGGU
-                        and pid != h.get("asal_pid") and time.time() - h["jam"] <= 60 * 60):
-                    if catatan.pindah_hasil(validasi_char.PID_TUNGGU, pid, h["waktu"]):
-                        h["pid"] = pid
-                        h["ditahan"] = False
-                        h["yakin"] = True
-                        self.target_tercapai.pop(pid, None)
-                        self.log.info("Hasil ditahan DPS %s (%s) otomatis masuk ke %s", h["dps"], h["waktu"], pid)
-                        pesan += (f"\n\n✅ Hasil DPS <b>{umum.fmt(h['dps'])}</b> ({h['waktu'][11:]}) yang tadi ditahan "
-                                  f"otomatis dimasukkan ke <b>{html.escape(nick)}</b>.")
-                        pesan = pesan.strip()
+                kabar_tunggu = self._pindahkan_tunggu(pid, nick)
+                if kabar_tunggu:
+                    pesan = (pesan + "\n\n" + kabar_tunggu).strip()
                 # Peringatan cukup sekali per hasil, dan tidak perlu kalau Rekor sudah memastikan karakternya.
-                elif (h and h["pid"] == pid_lama and time.time() - h["jam"] <= 60 * 60
-                        and not h.get("yakin") and not h.get("diperingatkan")):
-                    h["diperingatkan"] = True
-                    lama_nama = self.nama_akun(self.cfg["profil"].get(pid_lama, {}))
-                    pesan += (f"\n\n⚠️ Hasil terakhir DPS <b>{umum.fmt(h['dps'])}</b> ({h['waktu'][11:]}) "
-                              f"tadi masuk ke <b>{lama_nama}</b>.\nKalau itu milik "
-                              f"<b>{html.escape(nick)}</b>, ketik /pindah")
-                    pesan = pesan.strip()
+                else:
+                    h = self.hasil_terakhir
+                    if (h and h["pid"] == pid_lama and time.time() - h["jam"] <= 60 * 60
+                            and not h.get("yakin") and not h.get("diperingatkan")):
+                        h["diperingatkan"] = True
+                        lama_nama = self.nama_akun(self.cfg["profil"].get(pid_lama, {}))
+                        pesan += (f"\n\n⚠️ Hasil terakhir DPS <b>{umum.fmt(h['dps'])}</b> ({h['waktu'][11:]}) "
+                                  f"tadi masuk ke <b>{lama_nama}</b>.\nKalau itu milik "
+                                  f"<b>{html.escape(nick)}</b>, ketik /pindah")
+                        pesan = pesan.strip()
         self.log.info("Karakter terlihat: %s (ID %s) -> profil %s", nick, id_game, self.pid)
         if pesan:
             self.siarkan_teks(pesan)
@@ -1529,11 +1674,15 @@ class Bot:
                                     "Buka profil karakter tujuan dulu lalu /pindah lagi, "
                                     "atau ketik <code>/pindah NamaTujuan</code> (atau nomor dari /daftar).")
                 return
-            asal_nama = self.nama_akun(self.cfg["profil"].get(h["pid"], {}))
+            asal_nama = ("Belum dikenali" if h["pid"] == validasi_char.PID_TUNGGU
+                         else self.nama_akun(self.cfg["profil"].get(h["pid"], {})))
             baris = catatan.pindah_hasil(h["pid"], tujuan, h["waktu"])
             if not baris:
                 self.balas(chat_id, "Hasil itu tidak ditemukan lagi di catatan (mungkin sudah dipindah).")
                 return
+            if h["pid"] == validasi_char.PID_TUNGGU:
+                self.antrean_tunggu = [x for x in self.antrean_tunggu if x.get("waktu") != h["waktu"]]
+                h["ditahan"] = False
             h["pid"] = tujuan
             self.target_tercapai.pop(tujuan, None)
             tujuan_nama = self.nama_akun(p_tujuan)
@@ -1925,6 +2074,10 @@ class Bot:
         with self.kunci:
             aktif = self.profil
             pid = next((k for k, p in self.cfg["profil"].items() if p.get("id_game") == d["id_game"]), None)
+            if (pid is None and not aktif.get("id_game") and aktif.get("nick")
+                    and self._mirip_nick(aktif["nick"], d.get("nick") or aktif["nick"]) >= 0.8):
+                pid = self.pid  # karakter aktif dari nama di layar (belum ber-ID): lengkapi profil ini
+                aktif.pop("dari_nama", None)
             baru = pid is None
             if baru:
                 pid = umum.id_profil(d.get("nick") or f"id_{d['id_game']}")
@@ -1942,12 +2095,14 @@ class Bot:
             if not p.get("tanggal_order"):
                 p["tanggal_order"] = datetime.now().strftime("%Y-%m-%d")
             self._aktifkan_profil(pid)
+            kabar_tunggu = self._pindahkan_tunggu(pid, p["nama"])
             nama = html.escape(str(p["nama"]))
         self.log.info("Data pembeli disimpan: %s (ID %s)", p["nama"], p["id_game"])
+        ekstra = f"\n\n{kabar_tunggu}" if kabar_tunggu else ""
         self.kirim.tambah("balasan", self.tg.kirim_teks, chat_id,
                           f"✅ Data <b>{nama}</b> {'disimpan' if baru else 'diperbarui'} dan sekarang jadi karakter aktif.\n"
                           "Hasil test DPS berikutnya masuk ke catatan ini.\n"
-                          "Semua data: /daftar  |  File Excel: /arsip", None, True)
+                          f"Semua data: /daftar  |  File Excel: /arsip{ekstra}", None, True)
 
     def p_arsip(self, chat_id, isi):
         import arsip
