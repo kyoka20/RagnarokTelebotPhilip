@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import catatan
 import umum
+import validasi_char
 
 LEBAR = 1280
 BG = (11, 15, 30)
@@ -158,7 +159,7 @@ def _gambar_kurva(img: Image.Image, box: tuple[int, int, int, int], data: list[d
 def buat(pid: str, profil: dict, catatan_kaki: str = "") -> tuple[bytes, dict] | None:
     """Rapor premium: gradient header, rank badge, 3 kartu angka, progress bar target,
     grafik kurva tren DPS, dan foto SEBELUM vs SESUDAH."""
-    semua = catatan.baca_ok(pid)
+    semua, _ = validasi_char.saring_riwayat(pid)
     if len(semua) < 2:
         return None
     awal = semua[0]
@@ -246,7 +247,7 @@ def buat(pid: str, profil: dict, catatan_kaki: str = "") -> tuple[bytes, dict] |
 
 def buat_grafik(pid: str, profil: dict) -> bytes | None:
     """Gambar grafik HD perjalanan DPS 1 karakter (/grafik)."""
-    semua = catatan.baca_ok(pid)
+    semua, _ = validasi_char.saring_riwayat(pid)
     if len(semua) < 2:
         return None
     awal = semua[0]
@@ -329,7 +330,7 @@ def buat_hof(daftar_profil: list[tuple[str, dict]], catatan_kaki: str = "") -> t
     for pid, p in daftar_profil:
         if pid == "akun1" and len(daftar_profil) > 1:
             continue
-        ok = catatan.baca_ok(pid)
+        ok, _ = validasi_char.saring_riwayat(pid)
         if not ok:
             continue
         total_test += len(ok)

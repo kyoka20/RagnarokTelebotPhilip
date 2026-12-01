@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw
 import catatan
 import rapor
 import umum
+import validasi_char
 
 BG = rapor.BG
 KARTU = rapor.KARTU
@@ -36,7 +37,7 @@ def _ease_out(t: float) -> float:
 
 def buat_gif(pid: str, profil: dict, catatan_kaki: str = "") -> tuple[bytes, dict] | None:
     """Animasi GIF ringan (~4.5 detik) transisi BEFORE -> counter roll-up -> AFTER."""
-    semua = catatan.baca_ok(pid)
+    semua, _ = validasi_char.saring_riwayat(pid)
     if len(semua) < 2:
         return None
     awal = semua[0]
@@ -149,7 +150,7 @@ def buat_gif(pid: str, profil: dict, catatan_kaki: str = "") -> tuple[bytes, dic
 
 def buat_story(pid: str, profil: dict, catatan_kaki: str = "") -> tuple[bytes, dict] | None:
     """Poster vertikal 1080x1920 (9:16) bergaya esports untuk WA Status / IG Story / TikTok."""
-    semua = catatan.baca_ok(pid)
+    semua, _ = validasi_char.saring_riwayat(pid)
     if len(semua) < 2:
         return None
     awal = semua[0]
@@ -221,7 +222,7 @@ def buat_papan(daftar_profil: list[tuple[str, dict]], catatan_kaki: str = "") ->
     for pid, p in daftar_profil:
         if pid == "akun1" and len(daftar_profil) > 1:
             continue
-        ok = catatan.baca_ok(pid)
+        ok, _ = validasi_char.saring_riwayat(pid)
         if not ok:
             continue
         terbaik = max(r["dps"] for r in ok)
