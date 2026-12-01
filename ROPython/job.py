@@ -9,6 +9,7 @@ HANYA melihat screenshot. Cara kerja:
 """
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from dataclasses import dataclass
@@ -123,15 +124,43 @@ def ajarkan(nama_job: str, ikon: Image.Image) -> Path:
     return f
 
 
+ALIAS_JOB: dict[str, str] = {
+    # Transcendent / 2nd / 3rd job & singkatan umum RO
+    "creator": "Alchemist", "biochemist": "Alchemist", "genetic": "Alchemist", "alche": "Alchemist", "alch": "Alchemist",
+    "assassin cross": "Assassin", "guillotine cross": "Assassin", "sinx": "Assassin", "gx": "Assassin", "sin": "Assassin", "assasin": "Assassin",
+    "clown": "Bard", "minstrel": "Bard", "maestro": "Bard",
+    "whitesmith": "Blacksmith", "mastersmith": "Blacksmith", "mechanic": "Blacksmith", "ws": "Blacksmith", "bs": "Blacksmith",
+    "paladin": "Crusader", "royal guard": "Crusader", "rg": "Crusader", "crus": "Crusader", "pala": "Crusader",
+    "gypsy": "Dancer", "wanderer": "Dancer",
+    "sniper": "Hunter", "ranger": "Hunter", "hunt": "Hunter",
+    "arcanist": "Kanos",
+    "lord knight": "Knight", "rune knight": "Knight", "lk": "Knight", "rk": "Knight",
+    "champion": "Monk", "sura": "Monk", "shura": "Monk",
+    "high priest": "Priest", "arch bishop": "Priest", "hp": "Priest", "ab": "Priest",
+    "gunslinger": "Rebel", "rebellion": "Rebel", "guns": "Rebel",
+    "stalker": "Rogue", "shadow chaser": "Rogue", "sc": "Rogue",
+    "professor": "Sage", "scholar": "Sage", "sorcerer": "Sage", "prof": "Sage",
+    "high wizard": "Wizard", "warlock": "Wizard", "hw": "Wizard", "wiz": "Wizard",
+}
+
+
 def daftar_job() -> list[str]:
     return list(_muat_logo().keys())
 
 
 def nama_resmi(teks: str) -> str | None:
-    for j in daftar_job():
-        if j.lower() == teks.strip().lower():
-            return j
-    return None
+    k = " ".join(teks.strip().lower().split())
+    if not k:
+        return None
+    resmi = {j.lower(): j for j in daftar_job()}
+    if k in resmi:
+        return resmi[k]
+    if k in ALIAS_JOB and ALIAS_JOB[k].lower() in resmi:
+        return resmi[ALIAS_JOB[k].lower()]
+    # Toleransi salah ketik ringan (mis. alcemist -> Alchemist, knigt -> Knight)
+    kandidat = {**resmi, **{a: resmi[t.lower()] for a, t in ALIAS_JOB.items() if t.lower() in resmi}}
+    cocok = difflib.get_close_matches(k, kandidat.keys(), n=1, cutoff=0.75)
+    return kandidat[cocok[0]] if cocok else None
 
 
 # ---------------------------------------------------------------- cari & kenali
