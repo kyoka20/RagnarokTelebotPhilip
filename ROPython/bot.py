@@ -166,6 +166,7 @@ class Bot:
         self.nick_cek_terakhir = 0.0
         self.nama_cek_terakhir = 0.0
         self.nama_calon: tuple | None = None  # (kunci, teks, berapa kali) nama karakter lain di tengah layar
+        self.nama_baru_terakhir: dict[str, float] = {}  # cooldown notif 'Karakter baru (terbaca di layar)' per norm_ocr
         self.ikon_terakhir, self.ikon_waktu = None, 0.0
         self.isian: dict[int, dict] = {}  # /input yang sedang berjalan, per chat
         self.ragu: dict[int, int] = {}  # DPS yang Total-nya belum cocok -> berapa kali terbaca
@@ -197,19 +198,19 @@ class Bot:
 
     @staticmethod
     def _profil_pet_palsu(p: dict) -> bool:
-        """Profil tanpa ID game yang namanya cocok nama pet (mis. Dusk, Alice, Squidgitte)
-        atau dibuat otomatis dari nama hijau di layar (versi lama)."""
+        """Profil tanpa ID game yang namanya cocok nama pet (mis. Dusk, Alice, Squidgitte / Squid9itte)."""
         if p.get("id_game"):
             return False
         nama = str(p.get("nick") or p.get("nama") or "")
-        return bool(p.get("dari_nama") or job.adalah_nama_pet(nama))
+        return bool(job.adalah_nama_pet(nama))
 
     def _bersihkan_profil_pet(self) -> None:
-        """Hapus otomatis profil pet palsu yang masih kosong; kalau aktif di profil pet palsu,
-        pindahkan ke karakter asli (ber-ID) agar test baru tidak masuk ke nama pet."""
+        """Hapus otomatis profil pet palsu & duplikat typo OCR (dari_nama) yang masih kosong;
+        kalau aktif di profil yang dihapus, pindahkan ke karakter aslinya agar test baru tidak nyasar."""
         berubah = False
         dihapus: list[str] = []
         sisa_berisi: list[str] = []
+        ganti_aktif: str | None = None
         with self.kunci:
             for pid in list(self.cfg["profil"]):
                 if pid == "akun1":
@@ -223,8 +224,38 @@ class Bot:
                     berubah = True
                 else:
                     sisa_berisi.append(str(p.get("nick") or p.get("nama") or pid))
+            # Bersihkan juga profil dari_nama kosong yang merupakan duplikat / salah baca OCR
+            # (mis. "uridine-a", "Uridihe-", "undine_2" saat profil utama "Undine" sudah ada).
+            urut_utama = sorted(
+                self.cfg["profil"].items(),
+                key=lambda kp: (
+                    not kp[1].get("id_game"),
+                    not bool(catatan.baca_ok(kp[0])),
+                    not bool(kp[1].get("job")),
+                    bool(kp[1].get("dari_nama")),
+                    len(kp[0]),
+                ),
+            )
+            terjaga: list[tuple[str, str]] = []
+            for pid, p in urut_utama:
+                if pid == "akun1":
+                    continue
+                nick = str(p.get("nick") or p.get("nama") or "")
+                utama = next((k2 for k2, n2 in terjaga if self._mirip_nick(nick, n2) >= 0.72), None)
+                if (utama is not None and p.get("dari_nama") and not p.get("id_game")
+                        and not catatan.baca_ok(pid)):
+                    self.cfg["profil"].pop(pid, None)
+                    dihapus.append(nick or pid)
+                    if self.cfg.get("profil_aktif") == pid:
+                        ganti_aktif = utama
+                    berubah = True
+                    continue
+                terjaga.append((pid, nick))
             aktif = self.cfg.get("profil_aktif")
-            if aktif not in self.cfg["profil"] or self._profil_pet_palsu(self.cfg["profil"][aktif]):
+            if ganti_aktif and ganti_aktif in self.cfg["profil"]:
+                self.cfg["profil_aktif"] = ganti_aktif
+                berubah = True
+            elif aktif not in self.cfg["profil"] or self._profil_pet_palsu(self.cfg["profil"][aktif]):
                 calon = [k for k, p in self.cfg["profil"].items() if p.get("id_game") and not self._profil_pet_palsu(p)]
                 if not calon:
                     calon = [k for k, p in self.cfg["profil"].items() if not self._profil_pet_palsu(p)]
@@ -987,10 +1018,15 @@ class Bot:
 
     @staticmethod
     def _mirip_nick(a: str, b: str) -> float:
-        a, b = ocr._norm(a), ocr._norm(b)
-        if not a or not b:
+        a1, b1 = ocr._norm(a), ocr._norm(b)
+        if not a1 or not b1:
             return 0.0
-        return 1.0 if a == b else difflib.SequenceMatcher(None, a, b).ratio()
+        if a1 == b1:
+            return 1.0
+        s1 = difflib.SequenceMatcher(None, a1, b1).ratio()
+        a2, b2 = job.norm_ocr(a), job.norm_ocr(b)
+        s2 = 1.0 if (a2 and a2 == b2) else difflib.SequenceMatcher(None, a2, b2).ratio()
+        return max(s1, s2)
 
     def _profil_dari_nick(self, teks: str, aktif: str) -> tuple[str | None, float]:
         """Profil yang nick-nya paling mirip `teks` (profil aktif / yang punya ID didahulukan; pet dilewati)."""
@@ -1064,7 +1100,7 @@ class Bot:
             return
         with self.kunci:
             aktif, nick_aktif = self.pid, str(self.profil.get("nick") or "")
-        if nick_aktif and any(self._mirip_nick(t, nick_aktif) >= 0.8 for t in semua):
+        if nick_aktif and any(self._mirip_nick(t, nick_aktif) >= 0.75 for t in semua):
             self.nama_calon = None
             return
         teks = semua[0]  # huruf paling besar = nama karakter kita (pet sudah disaring)
@@ -1072,19 +1108,19 @@ class Bot:
             self.nama_calon = None
             return
         pid, skor = self._profil_dari_nick(teks, aktif)
-        if pid == aktif and skor >= 0.8:
+        if pid == aktif and skor >= 0.72:
             self.nama_calon = None
             return
         if skor >= 0.85 and pid is not None:
             kunci, butuh = pid, 2
-        elif skor >= 0.7:
-            self.nama_calon = None  # mirip nick lain tapi ragu: jangan bikin karakter baru
+        elif skor >= 0.68:
+            self.nama_calon = None  # mirip nick lain (termasuk typo OCR): jangan bikin karakter baru
             return
         else:
-            kunci, butuh = "baru:" + ocr._norm(teks), 3
+            kunci, butuh = "baru:" + job.norm_ocr(teks), 3
         c = self.nama_calon
         sama = c and (c[0] == kunci or (kunci.startswith("baru:") and c[0].startswith("baru:")
-                                        and self._mirip_nick(c[0][5:], kunci[5:]) >= 0.85))
+                                        and self._mirip_nick(c[0][5:], kunci[5:]) >= 0.80))
         self.nama_calon = (c[0], c[1], c[2] + 1) if sama else (kunci, teks, 1)
         if self.nama_calon[2] < butuh:
             return
@@ -1109,8 +1145,22 @@ class Bot:
     def karakter_baru_dari_nama(self, nick: str) -> None:
         """Nama hijau yang belum dikenal terbaca stabil = ganti ke karakter baru.
         ID game belum diketahui; terisi sendiri kalau nanti Character Info atau /input dibuka."""
+        if job.adalah_nama_pet(nick):
+            return
         with self.kunci:
             pid_lama, aktif = self.pid, self.profil
+            # Guard anti-duplikat: jika sudah ada profil dengan nick sama/mirip, aktifkan saja diam-diam.
+            cocok_pid, cocok_skor = self._profil_dari_nick(nick, pid_lama)
+            if cocok_pid is not None and cocok_skor >= 0.75:
+                kabar_tunggu = ""
+                if cocok_pid != pid_lama:
+                    self._aktifkan_profil(cocok_pid)
+                    p_ada = self.cfg["profil"][cocok_pid]
+                    kabar_tunggu = self._pindahkan_tunggu(cocok_pid, str(p_ada.get("nick") or nick))
+                    self.log.info("Nama %s cocok profil lama %s (%.2f) -> pindah diam-diam", nick, cocok_pid, cocok_skor)
+                if kabar_tunggu:
+                    self.siarkan_teks(kabar_tunggu)
+                return
             if not aktif.get("nick") and not aktif.get("id_game") and not catatan.baca_ok(pid_lama):
                 aktif["nick"] = nick
                 self.simpan()
@@ -1127,6 +1177,13 @@ class Bot:
             self._aktifkan_profil(pid)
             kabar_tunggu = self._pindahkan_tunggu(pid, nick)
         self.log.info("Nama baru di layar: %s -> profil baru %s", nick, pid)
+        kunci_cd = job.norm_ocr(nick) or ocr._norm(nick)
+        sekarang = time.time()
+        if sekarang - self.nama_baru_terakhir.get(kunci_cd, 0.0) < 600:
+            if kabar_tunggu:
+                self.siarkan_teks(kabar_tunggu)
+            return
+        self.nama_baru_terakhir[kunci_cd] = sekarang
         pesan = (f"🔄 <b>Karakter baru: {html.escape(nick)}</b> (terbaca di layar)\n"
                  "👉 Isi job & data pembeli: /input  |  Kalau salah: /pilih")
         if kabar_tunggu:

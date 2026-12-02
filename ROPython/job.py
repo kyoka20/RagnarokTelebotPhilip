@@ -305,31 +305,68 @@ def _cari_nick(kata: list) -> tuple[str, str] | None:
 
 
 _pet_norm: set[str] | None = None
+_pet_ocr: set[str] | None = None
+
+
+def norm_ocr(teks: str) -> str:
+    """Normalisasi toleran salah baca OCR untuk perbandingan anti-duplikat & filter pet.
+    Contoh: 'Squid9itte' -> 'squidgitte', 'uridine-a' -> 'undinea', 'Uridihe-' -> 'undihe'."""
+    n = ocr._norm(str(teks or ""))
+    if not n:
+        return ""
+    for lama, baru in (("rn", "m"), ("ri", "n"), ("vv", "w"), ("cl", "d")):
+        n = n.replace(lama, baru)
+    return n.translate(str.maketrans("015689l", "oisgbgi"))
 
 
 def nama_pet() -> set[str]:
     """Daftar nama pet resmi dari database_tetap/pet.json (dinormalisasi).
     Dipakai supaya nama pet hijau di layar (mis. Dusk, Alice, Squidgitte) tidak pernah
     dianggap nama karakter pemain."""
-    global _pet_norm
+    global _pet_norm, _pet_ocr
     if _pet_norm is None:
         hasil: set[str] = set()
+        hasil_ocr: set[str] = set()
         f = umum.FOLDER / "database_tetap" / "pet.json"
         try:
             data = json.loads(f.read_text(encoding="utf-8")).get("data") or []
             for item in data:
-                n = ocr._norm(str(item.get("nama") or ""))
+                raw = str(item.get("nama") or "")
+                n = ocr._norm(raw)
                 if n:
                     hasil.add(n)
+                    no = norm_ocr(raw)
+                    if len(no) >= 4:
+                        hasil_ocr.add(no)
         except Exception:
             pass
         _pet_norm = hasil
+        _pet_ocr = hasil_ocr
     return _pet_norm
 
 
 def adalah_nama_pet(nama: str) -> bool:
+    """Cek apakah `nama` adalah nama pet (termasuk salah baca OCR tipis seperti 'Squid9itte')."""
     n = ocr._norm(str(nama or ""))
-    return bool(n and n in nama_pet())
+    if not n:
+        return False
+    pet = nama_pet()
+    if n in pet:
+        return True
+    no = norm_ocr(nama)
+    if _pet_ocr and no in _pet_ocr:
+        return True
+    if len(n) >= 5:
+        for p in pet:
+            if len(p) >= 5 and abs(len(n) - len(p)) <= 2:
+                if difflib.SequenceMatcher(None, n, p).ratio() >= 0.82:
+                    return True
+    if len(no) >= 5 and _pet_ocr:
+        for po in _pet_ocr:
+            if len(po) >= 5 and abs(len(no) - len(po)) <= 2:
+                if difflib.SequenceMatcher(None, no, po).ratio() >= 0.85:
+                    return True
+    return False
 
 
 _BUKAN_NICK_HIJAU = frozenset({
@@ -345,24 +382,26 @@ def baca_nama_tengah(img: Image.Image, cfg_ocr: dict) -> list[str]:
 
     Nama karakter kita = hijau, di bawah badannya, hurufnya lebih besar dari nama pet
     ("Soloish97" tinggi 18 px vs pet "Dusk" 11 px). Jadi hasil[0] = calon nama karakter.
-    Nama pet (pet.json), kata UI umum, angka murni (heal), dan tulisan < 3 huruf dibuang."""
-    pet = nama_pet()
+    Nama pet (pet.json, termasuk salah baca OCR), kata UI umum, angka murni (heal),
+    dan tulisan < 3 huruf dibuang."""
     w, h = img.size
     potong = img.convert("RGB").crop((int(w * 0.25), int(h * 0.30), int(w * 0.75), int(h * 0.85)))
-    a = np.asarray(potong).astype(int)
-    r, g_, b = a[..., 0], a[..., 1], a[..., 2]
-    hijau = (g_ > 170) & (g_ - b > 70) & (r > 120) & (g_ >= r - 10)
-    saring = Image.fromarray(np.where(hijau, 0, 255).astype("uint8")).convert("RGB")
-    for skala in (1, 2):
-        g = saring if skala == 1 else saring.resize((saring.width * 2, saring.height * 2))
-        kata, _ = ocr._jalankan_mesin(g, cfg_ocr)
+    # Coba upscale 2x dulu sebelum thresholding agar huruf kecil tidak pecah (n->ri, g->9),
+    # lalu fallback ke skala 1x kalau skala 2x tidak menangkap teks.
+    for skala in (2, 1):
+        src = potong if skala == 1 else potong.resize((potong.width * 2, potong.height * 2), Image.LANCZOS)
+        a = np.asarray(src).astype(int)
+        r, g_, b = a[..., 0], a[..., 1], a[..., 2]
+        hijau = (g_ > 170) & (g_ - b > 70) & (r > 120) & (g_ >= r - 10)
+        saring = Image.fromarray(np.where(hijau, 0, 255).astype("uint8")).convert("RGB")
+        kata, _ = ocr._jalankan_mesin(saring, cfg_ocr)
         calon = []
         for bar in ocr._kelompokkan_baris(kata):
-            teks = "".join(k.teks for k in bar).strip()
+            teks = "".join(k.teks for k in bar).strip().strip("-_.,:;'\"~`!|")
             n = ocr._norm(teks)
             if (3 <= len(teks) <= 24 and len(n) >= 3 and not n.isdigit()
                     and re.search(r"[A-Za-z]", teks)
-                    and n not in pet and n not in _BUKAN_NICK_HIJAU):
+                    and not adalah_nama_pet(teks) and n not in _BUKAN_NICK_HIJAU):
                 calon.append((max(k.h for k in bar), teks))
         if calon:
             calon.sort(key=lambda c: -c[0])
