@@ -60,6 +60,7 @@ Kalau mau ubah:
 ## /cek_valorant (/cek_game) (03-12-2026)
 - Bukti sesi Valorant TERAKHIR walau game sudah ditutup. Kode: `ROPython/cek_valorant.py` (`kumpulkan`) + `bot.py` (`p_cek_valorant`). Ringkasan → peminta (+dev); zip mentah → dev saja.
 - Sumber: `%LOCALAPPDATA%\VALORANT\Saved\Logs\ShooterGame*.log` — jam sesi dari "Log file open/closed" (jam laptop; cap `[..]` di dalam log = UTC, digeser otomatis); blok "End of Round Perf statistics" per ronde (`sesi_dan_ronde`/`ringkas_ronde`: FPS = 1000/Avg. Engine Latency, Work vs Slack = CPU vs GPU yang menahan, CPU program lain = System CPU − Valorant CPU/jumlah inti); "Adapter Name:" = GPU yang dipakai. Setting: `Config/**/RiotUserSettings.ini`, `GameUserSettings.ini`.
+- "Task Manager" selama main: `ROPython/proses.py` (ctypes murni, ±20 ms/sampel). `Bot.cek_game_lain` → tiap 60 dtk saat game lain layar penuh di depan → `log/game_proses.log` (maks 2 MB). `/cek_valorant` merata-rata per program (`proses.rata_rata`). Untuk sesi SEBELUM perekam ada: rata-rata CPU sejak program dibuka (Get-Process TotalProcessorTime/umur) dari program yang hidup selama sesi & masih jalan.
 - Selama sesi: Event Log (CPU diperlambat firmware #37, charger #105, Defender, Windows Update, driver GPU, RAM habis, crash, Task Scheduler), Prefetch (sering butuh admin), proses yang mulai saat sesi, log bot. Tes lokal: `python cek_valorant.py` (butuh Valorant pernah dibuka).
 
 ## Mode ringan saat game lain layar penuh (03-12-2026)

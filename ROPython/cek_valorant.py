@@ -22,6 +22,8 @@ import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import proses
+
 FOLDER_BOT = Path(__file__).resolve().parent
 MAKS_LOG = 15 * 1024 * 1024  # per file log Valorant di zip (ambil bagian akhir kalau lebih besar)
 
@@ -51,7 +53,12 @@ $pf=@(Get-ChildItem 'C:\Windows\Prefetch\*.pf' | Where-Object { $_.LastWriteTime
 $pfOk=Test-Path 'C:\Windows\Prefetch\*.pf'
 $jalan=@(Get-Process | Where-Object { $_.StartTime -ge $a -and $_.StartTime -le $b } | Sort-Object StartTime |
   ForEach-Object { [pscustomobject]@{t=$_.StartTime.ToString('yyyy-MM-dd HH:mm:ss');n=$_.ProcessName} })
-[pscustomobject]@{ev=$ev;pf=$pf;pfOk=$pfOk;jalan=$jalan} | ConvertTo-Json -Depth 3 -Compress
+$kini=Get-Date
+$umur=@(Get-Process | Where-Object { $_.StartTime -and $_.StartTime -le $b -and $_.Id -ne 0 } | ForEach-Object {
+  $det=($kini-$_.StartTime).TotalSeconds
+  if($det -gt 60){ [pscustomobject]@{n=$_.ProcessName;cpu=[math]::Round($_.TotalProcessorTime.TotalSeconds,1);det=[math]::Round($det);
+    m=[math]::Round($_.WorkingSet64/1MB);mulai=$_.StartTime.ToString('yyyy-MM-dd HH:mm')} } })
+[pscustomobject]@{ev=$ev;pf=$pf;pfOk=$pfOk;jalan=$jalan;umur=$umur} | ConvertTo-Json -Depth 3 -Compress
 """
 
 # Kata kunci baris penting di ShooterGame.log
@@ -308,6 +315,27 @@ def kumpulkan(teks_laptop: str = "") -> tuple[str, bytes | None]:
         temuan.append("🔴 <b>Log Valorant menyebut GPU bawaan (Intel/AMD), bukan kartu grafis utama</b> → "
                       "Pengaturan > Sistem > Layar > Grafis > VALORANT > Kinerja tinggi.")
 
+    # Program yang hidup selama sesi & masih jalan: rata-rata CPU sejak dibuka (Windows menyimpan total
+    # waktu CPU tiap program sampai ditutup). Bukan persis selama main, tapi program berat tetap ketahuan.
+    n_cpu = os.cpu_count() or 1
+    umur: dict[str, list] = {}
+    for x in _daftar(d.get("umur")):
+        nama = str(x.get("n") or "?")
+        if nama.lower() in ("idle", "system", "registry", "memory compression"):
+            continue
+        u = umur.setdefault(nama, [0.0, 0.0, 0, str(x.get("mulai") or "")])
+        det = max(60.0, float(x.get("det") or 60))
+        u[0] += float(x.get("cpu") or 0) / det * 100 / n_cpu
+        u[1] += float(x.get("m") or 0)
+        u[2] += 1
+        u[3] = min(u[3], str(x.get("mulai") or "")) or u[3]
+    umur_urut = sorted(umur.items(), key=lambda kv: -kv[1][0])
+    for nama, (c, m, n, _) in umur_urut[:3]:
+        if c >= 5 and nama.lower() not in ("dwm", "csrss"):
+            temuan.append(f"🟠 <b>{html.escape(nama)}</b> rata-rata makan {c:.0f}% CPU terus-menerus sejak dibuka "
+                          f"(ikut jalan selama main, RAM {m:.0f} MB).")
+    rekam_n, rekam_cpu, rekam = proses.rata_rata(jendela_a, jendela_b)
+
     nama_pf = sorted({str(x.get("n")) for x in pf})
     nama_jalan = sorted({str(x.get("n")) for x in jalan})
     r = [
@@ -321,6 +349,14 @@ def kumpulkan(teks_laptop: str = "") -> tuple[str, bytes | None]:
     r += info_ronde
     if dipakai:
         r.append(f"\n🖥 GPU yang dipakai Valorant: <b>{html.escape(dipakai)}</b>")
+    if rekam:
+        r.append(f"\n📋 <b>Task Manager selama main</b> (rekaman bot, {rekam_n} menit, CPU total rata-rata "
+                 f"{rekam_cpu:.0f}%):")
+        r += [f"• {html.escape(n)}: <b>{c:.1f}%</b> CPU, {m:.0f} MB" for n, c, m in rekam[:8]]
+    if umur_urut:
+        r.append("\n📋 <b>Program yang ikut jalan selama main</b> (rata-rata CPU sejak dibuka, masih jalan):")
+        r += [f"• {html.escape(n)}{f' ×{k}' if k > 1 else ''}: <b>{c:.1f}%</b> CPU, {m:.0f} MB (buka {w[11:] or '?'})"
+              for n, (c, m, k, w) in umur_urut[:10]]
     if setting_fps:
         r.append("\n⚙️ <b>Setting FPS Valorant:</b>")
         r += [f"• <code>{html.escape(b)}</code>" for b in setting_fps[:10]]
@@ -351,6 +387,11 @@ def kumpulkan(teks_laptop: str = "") -> tuple[str, bytes | None]:
                    or ("(kosong)" if d.get("pfOk") else "(Prefetch tidak bisa dibaca tanpa admin)"))
         z.writestr("proses_mulai_selama_sesi.txt", "\n".join(f"{x.get('t')} {x.get('n')}" for x in jalan) or "(kosong)")
         z.writestr("bot_log_selama_sesi.txt", "\n".join(bot_log) or "(kosong)")
+        z.writestr("program_cpu_sejak_dibuka.txt", "\n".join(
+            f"{n} x{k} | rata-rata {c:.2f}% CPU sejak dibuka | {m:.0f} MB | buka {w}"
+            for n, (c, m, k, w) in umur_urut) or "(kosong)")
+        if proses.FILE_LOG.is_file():
+            z.writestr("game_proses.log", _baca_ekor(proses.FILE_LOG, 2 * 1024 * 1024))
         if teks_laptop:
             z.writestr("cek_laptop_sekarang.txt", re.sub(r"<[^>]+>", "", teks_laptop))
     return "\n".join(r), buf.getvalue()

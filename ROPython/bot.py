@@ -195,6 +195,8 @@ class Bot:
         self.game_lain_cek = 0.0
         self.game_dilaporkan: set[str] = set()  # game yang kondisi laptopnya sudah dikirim ke dev (sekali)
         self.jam_mulai = time.time()
+        self.perekam = None  # proses.Perekam saat game lain di depan
+        self.proses_cek = 0.0
 
         # Bersihkan profil pet palsu (sisa versi lama) & pisahkan hasil karakter lain yang tercampur.
         self._bersihkan_profil_pet()
@@ -1398,6 +1400,20 @@ class Bot:
             self.game_lain = ""
         elif nama and nama != self.game_lain:
             self.game_lain = nama
+        # Rekam "Task Manager" tiap 60 dtk selama main (±20 ms, ke log/game_proses.log).
+        if self.game_lain and time.time() - self.proses_cek >= 60:
+            self.proses_cek = time.time()
+            try:
+                import proses
+                if self.perekam is None:
+                    self.perekam = proses.Perekam()
+                baris = self.perekam.sampel()
+                if baris:
+                    proses.tulis(self.game_lain, baris)
+            except Exception as e:  # noqa: BLE001
+                self.log.warning("Rekam proses gagal: %s", e)
+        elif not self.game_lain:
+            self.perekam = None
         # Main game lain >= 3 menit: kirim kondisi laptop SAAT game jalan ke developer (sekali per game per nyala).
         if (self.game_lain and time.time() - self.game_lain_sejak >= 180
                 and self.game_lain not in self.game_dilaporkan and self.cfg.get("lapor_game_ke_dev", True)):
