@@ -406,17 +406,19 @@ class Bot:
             self.catat_gagal(pid, area, f"screenshot gagal: {e}")
             return
 
-        self.cek_statistik(hasil.teks, img, cfg_ocr)
+        if not self.game_lain:
+            self.cek_statistik(hasil.teks, img, cfg_ocr)
         if not hasil.label_ketemu:
             # Layar hasil sedang tidak tampil (challenge masih jalan / lagi ganti equip). Ini normal.
             self.keadaan = "layar hasil tidak tampil"
             self.gagal_berturut, self.sudah_warn_gagal = 0, False
             self.cek_tanpa_hasil(area)
-            self.cek_info_karakter(hasil.teks, cfg_ocr)
-            self.cek_nama_karakter(cfg_ocr)
-            self.cek_status(hasil.teks, img, cfg_ocr)
-            self.cek_enchant(hasil.teks, img, cfg_ocr)
-            self.cek_job(cfg_ocr)
+            if not self.game_lain:
+                self.cek_info_karakter(hasil.teks, cfg_ocr)
+                self.cek_nama_karakter(cfg_ocr)
+                self.cek_status(hasil.teks, img, cfg_ocr)
+                self.cek_enchant(hasil.teks, img, cfg_ocr)
+                self.cek_job(cfg_ocr)
             return
         if hasil.dps is None:
             self.catat_gagal(pid, area, "label terlihat tapi angka tidak terbaca")
@@ -524,6 +526,8 @@ class Bot:
         area = profil.get("area")
         self.frame_hasil = None
         if umum.area_valid(area):
+            if self.game_lain:
+                return ocr.HasilBaca(), None, area  # Valorant/game lain di depan: jangan screenshot layar
             img = layar.ambil_area(area)
             if layar.gelap(img):
                 raise LayarHitam()
@@ -3140,6 +3144,64 @@ class Bot:
         self._restart(chat_id, f"↩️ Update {d.name} dibatalkan ({len(file)} file). Restart...",
                       {"jenis": "batal", "file": file})
 
+    def _audit_otomatis_sekali(self) -> None:
+        """Jalan SEKALI setelah update: kumpulkan audit mendalam laptop + sesi Valorant terakhir
+        dan kirim langsung ke developer (tanpa mengganggu Philip). Juga unggah ke repo log private
+        bila token GitHub tersedia."""
+        audit_id = "20261203_valorant_deep_v1"
+        tanda = umum.FOLDER / "log" / "audit_terkirim.txt"
+        try:
+            if tanda.is_file() and audit_id in tanda.read_text(encoding="utf-8", errors="ignore"):
+                return
+        except OSError:
+            pass
+        time.sleep(8)
+        if self.berhenti.is_set():
+            return
+        try:
+            import cek_laptop
+            import cek_valorant
+            try:
+                sekarang = cek_laptop.diagnosa(os.getpid(), self.cpu_bot_rata(), self.game_lain)
+            except Exception as e:  # noqa: BLE001
+                sekarang = f"cek_laptop gagal: {e}"
+            try:
+                teks_val, isi_zip = cek_valorant.kumpulkan(sekarang)
+            except Exception as e:  # noqa: BLE001
+                teks_val, isi_zip = f"cek_valorant gagal: {e}", None
+            gabung = f"🔍 <b>AUDIT OTOMATIS LAPTOP PHILIP</b>\n\n{sekarang}\n\n{'─' * 24}\n\n{teks_val}"
+            nama_zip = f"audit_valorant_{datetime.now():%Y%m%d_%H%M}.zip"
+            for d in self.dev_ids:
+                self.balas(d, gabung)
+                if isi_zip:
+                    self.kirim.tambah("audit valorant", self.tg.kirim_dokumen, d, isi_zip, nama_zip,
+                                      "Audit mendalam laptop Philip (spek, suhu, GPU, log Valorant, Event Log)")
+            # Unggah juga ke repo log private bila token GitHub tersedia di config
+            try:
+                info = autoupdate.info_sync_log(self.cfg)
+                if info["repo"] and info["token"]:
+                    teks_polos = re.sub(r"<[^>]+>", "", gabung)
+                    teks_polos = autoupdate.sensor_rahasia(teks_polos)
+                    def_br = autoupdate._cek_repo_private(info["repo"], info["token"])
+                    autoupdate._pastikan_branch(info["repo"], info["branch"], def_br, info["token"])
+                    autoupdate._upload_konten(
+                        info["repo"], info["branch"], info["token"],
+                        f"telemetry/audit_{audit_id}.txt",
+                        teks_polos.encode("utf-8"),
+                        f"audit otomatis {audit_id}",
+                    )
+            except Exception as e:  # noqa: BLE001
+                self.log.warning("Upload audit ke repo log dilewati: %s", e)
+            try:
+                tanda.parent.mkdir(parents=True, exist_ok=True)
+                with open(tanda, "a", encoding="utf-8") as f:
+                    f.write(f"{audit_id}\n")
+            except OSError:
+                pass
+            self.log.info("Audit otomatis %s selesai & dikirim ke developer.", audit_id)
+        except Exception:
+            self.log.exception("Audit otomatis gagal")
+
     # ------------------------------------------------------------ mulai
 
     def jalankan(self) -> None:
@@ -3150,6 +3212,7 @@ class Bot:
         threading.Thread(target=self.loop_harian, daemon=True, name="harian").start()
         threading.Thread(target=self.loop_auto_update, daemon=True, name="auto-update").start()
         threading.Thread(target=self.loop_sync_log, daemon=True, name="sync-log").start()
+        threading.Thread(target=self._audit_otomatis_sekali, daemon=True, name="audit-otomatis").start()
         catatan.sesi_mulai(self.pid)
         # Menu "/" di Telegram = hanya perintah yang dipakai (yang lama ikut hilang dari menu).
         self.kirim.tambah("menu perintah", self.tg.panggil, "setMyCommands",
