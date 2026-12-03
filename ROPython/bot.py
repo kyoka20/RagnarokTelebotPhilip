@@ -73,7 +73,7 @@ BANTUAN = """<b>Daftar perintah</b>
 <b>Karakter & bot</b>
 /pilih 2 - ganti karakter aktif  |  /target 5jt - ganti target DPS
 /hapus Nama - hapus profil salah  |  /rapikan - bersihkan data tercampur
-/status - cek bot  |  /ss - screenshot layar  |  /cek_laptop - cek laptop lemot
+/status - cek bot  |  /ss - screenshot layar  |  /cek_laptop - cek laptop lemot  |  /cek_valorant - cek sebab FPS Valorant turun
 /stop - jeda  |  /start - lanjut  |  /matikan - matikan bot  |  /batal - batal /input
 
 Karakter otomatis ganti saat Anda membuka halaman info karakter (yang ada ID-nya)."""
@@ -98,6 +98,7 @@ MENU = [("daftar", "Semua karakter + DPS terakhir"),
         ("status", "Cek bot & DPS terbaik"),
         ("ss", "Screenshot layar sekarang"),
         ("cek_laptop", "Cek penyebab laptop lemot"),
+        ("cek_valorant", "Cek sebab FPS Valorant turun (sesi terakhir)"),
         ("stop", "Jeda pemantauan"),
         ("start", "Lanjutkan pemantauan"),
         ("help", "Daftar perintah")]
@@ -120,6 +121,7 @@ BANTUAN_DEV = """<b>Perintah developer</b>
 /update batal - kembalikan file dari cadangan update terakhir, lalu restart
 /auto_update - cek/atur auto-update dari GitHub (/auto_update owner/repo, /auto_update cek, /auto_update off)
 /cek_laptop - cari pelaku laptop lemot (CPU, RAM, disk, baterai, bot dobel, autostart)
+/cek_valorant - bukti sesi Valorant terakhir (GPU, setting FPS, panas, charger, Defender, program dibuka) + zip
 /dev_mode - ikut terima laporan otomatis (DPS, rapor, dll) on/off
 /pemakaian - fitur yang Philip pakai / belum pernah dipakai + kesehatan bot (7 hari)  |  /pemakaian 3
 /log - 40 baris terakhir log bot  |  /log 100
@@ -187,6 +189,12 @@ class Bot:
         self.belajar_terakhir = 0.0
         self.dok_tunggu: dict[int, list[tuple[float, str | None, dict]]] = {}  # file dari developer (untuk /update)
         self.kunci_update = threading.Lock()
+        # Game lain layar penuh (mis. Valorant) di depan: bot cek pelan supaya FPS game itu tidak turun.
+        self.game_lain = ""
+        self.game_lain_sejak = 0.0
+        self.game_lain_cek = 0.0
+        self.game_dilaporkan: set[str] = set()  # game yang kondisi laptopnya sudah dikirim ke dev (sekali)
+        self.jam_mulai = time.time()
 
         # Bersihkan profil pet palsu (sisa versi lama) & pisahkan hasil karakter lain yang tercampur.
         self._bersihkan_profil_pet()
@@ -561,6 +569,8 @@ class Bot:
             penuh = self._ambil_jendela(h_jendela)
             langsung = penuh is not None
             if not langsung:
+                if self.game_lain:
+                    continue  # yang tampil di layar = game lain (mis. Valorant), screenshot layar percuma & berat
                 penuh = layar.ambil_area(a)
                 if layar.gelap(penuh):
                     raise LayarHitam()
@@ -1291,7 +1301,10 @@ class Bot:
                 for h, a in jendela:
                     if a["left"] <= cx < a["left"] + a["width"] and a["top"] <= cy < a["top"] + a["height"]:
                         h_pilih, pilih = h, a
-            return self._ambil_jendela(h_pilih) or layar.ambil_area(pilih)
+            img = self._ambil_jendela(h_pilih)
+            if img is None and not self.game_lain:
+                img = layar.ambil_area(pilih)
+            return img
         except Exception as e:
             self.log.warning("Screenshot jendela game gagal: %s", e)
             return None
@@ -1360,13 +1373,71 @@ class Bot:
                 harian.catat_afk(mulai, terakhir_disentuh)
                 self.log.info("AFK selesai: %s - %s", f"{mulai:%H:%M:%S}", f"{terakhir_disentuh:%H:%M:%S}")
 
+    def _jeda_game_lain(self) -> int:
+        try:
+            return max(0, int(self.cfg.get("jeda_cek_saat_game_lain_detik", 20)))
+        except (TypeError, ValueError):
+            return 20
+
+    def cek_game_lain(self) -> None:
+        """Valorant / game lain layar penuh di depan -> cek layar RO dipelankan (tiap 20 dtk, bukan tiap
+        detik) dan tidak pernah screenshot layar (yang terlihat toh game lain). Hasil DPS RO tetap
+        tertangkap karena panel hasil diam di layar sampai ditutup."""
+        if self._jeda_game_lain() <= 0:
+            self.game_lain = ""
+            return
+        judul = str(self.cfg.get("judul_jendela_game") or "").strip()
+        nama = layar.layar_penuh_lain(judul)
+        if nama and not self.game_lain:
+            self.game_lain, self.game_lain_sejak = nama, time.time()
+            self.log.info("Layar penuh lain di depan: %s -> bot cek RO pelan tiap %d dtk (ringan untuk game)",
+                          nama, self._jeda_game_lain())
+        elif not nama and self.game_lain:
+            menit = (time.time() - self.game_lain_sejak) / 60
+            self.log.info("Layar penuh lain selesai: %s (%.0f menit) -> cek RO normal lagi", self.game_lain, menit)
+            self.game_lain = ""
+        elif nama and nama != self.game_lain:
+            self.game_lain = nama
+        # Main game lain >= 3 menit: kirim kondisi laptop SAAT game jalan ke developer (sekali per game per nyala).
+        if (self.game_lain and time.time() - self.game_lain_sejak >= 180
+                and self.game_lain not in self.game_dilaporkan and self.cfg.get("lapor_game_ke_dev", True)):
+            self.game_dilaporkan.add(self.game_lain)
+            nama_game = self.game_lain
+
+            def _kerja():
+                try:
+                    import cek_laptop
+                    teks = cek_laptop.diagnosa(os.getpid(), self.cpu_bot_rata(), nama_game)
+                except Exception as e:  # noqa: BLE001
+                    teks = f"❌ Gagal cek laptop: {html.escape(str(e))}"
+                for d in self.dev_ids:
+                    self.balas(d, f"🎮 <b>Otomatis</b>: {html.escape(nama_game)} sedang dimainkan di laptop.\n\n{teks}")
+            threading.Thread(target=_kerja, daemon=True, name="cek-laptop-game").start()
+
+    def _boleh_cek(self) -> bool:
+        if not self.game_lain:
+            return True
+        if time.time() - self.game_lain_cek >= self._jeda_game_lain():
+            self.game_lain_cek = time.time()
+            return True
+        return False
+
+    def cpu_bot_rata(self) -> float:
+        """Rata-rata CPU bot sejak menyala, % dari seluruh CPU laptop."""
+        lama = max(1.0, time.time() - self.jam_mulai)
+        return time.process_time() / lama / (os.cpu_count() or 1) * 100
+
     def loop_pantau(self) -> None:
         while not self.berhenti.is_set():
             try:
                 self.cek_afk()
             except Exception:
                 self.log.exception("Error saat cek AFK (bot tetap jalan)")
-            if not self.jeda:
+            try:
+                self.cek_game_lain()
+            except Exception:
+                self.log.exception("Error saat cek game lain (bot tetap jalan)")
+            if not self.jeda and self._boleh_cek():
                 try:
                     self.cek_sekali()
                 except Exception:
@@ -1485,6 +1556,7 @@ class Bot:
             "/hari": self.p_hari, "/ringkasan": self.p_hari, "/db": self.p_db,
             "/tagihan": self.p_tagihan,
             "/cek_laptop": self.p_cek_laptop, "/cek_lemot": self.p_cek_laptop,
+            "/cek_valorant": self.p_cek_valorant, "/cek_game": self.p_cek_valorant,
         }
         fungsi = peta.get(perintah)
         if fungsi is None:
@@ -1492,7 +1564,7 @@ class Bot:
             aman = ("/help", "/ss", "/status", "/target", "/job", "/daftar", "/list", "/lihat",
                     "/pilih", "/rapor", "/grafik", "/gif", "/story", "/papan", "/rekor",
                     "/input", "/arsip", "/pindah", "/rapikan", "/hari", "/ringkasan", "/db",
-                    "/tagihan", "/cek_laptop", "/cek_lemot")
+                    "/tagihan", "/cek_laptop", "/cek_lemot", "/cek_valorant", "/cek_game")
             cocok = difflib.get_close_matches(perintah, aman, n=1, cutoff=0.78)
             if cocok:
                 fungsi = peta[cocok[0]]
@@ -1520,10 +1592,38 @@ class Bot:
         def _kerja():
             try:
                 import cek_laptop
-                self.balas(chat_id, cek_laptop.diagnosa(os.getpid()))
+                self.balas(chat_id, cek_laptop.diagnosa(os.getpid(), self.cpu_bot_rata(), self.game_lain))
             except Exception as e:
                 self.balas(chat_id, f"❌ Gagal cek laptop: {html.escape(str(e))}")
         threading.Thread(target=_kerja, daemon=True, name="cek-laptop").start()
+
+    def p_cek_valorant(self, chat_id, isi):
+        """/cek_valorant - bukti sesi Valorant terakhir (walau sudah ditutup): GPU, setting FPS, catatan
+        Windows selama main (panas, charger, Defender, Update), program yang dibuka. Zip mentah -> dev."""
+        self.balas(chat_id, "🎮 Mengumpulkan catatan sesi Valorant terakhir (±20 detik)...")
+
+        def _kerja():
+            try:
+                import cek_laptop
+                import cek_valorant
+                try:
+                    sekarang = cek_laptop.diagnosa(os.getpid(), self.cpu_bot_rata(), self.game_lain)
+                except Exception as e:  # noqa: BLE001
+                    sekarang = f"cek_laptop gagal: {e}"
+                teks, isi_zip = cek_valorant.kumpulkan(sekarang)
+            except Exception as e:  # noqa: BLE001
+                self.log.exception("cek_valorant gagal")
+                self.balas(chat_id, f"❌ Gagal cek Valorant: {html.escape(str(e))}")
+                return
+            self.balas(chat_id, teks)
+            nama = f"cek_valorant_{datetime.now():%Y%m%d_%H%M}.zip"
+            for d in self.dev_ids:
+                if d != chat_id:
+                    self.balas(d, "🎮 (dari /cek_valorant Philip)\n\n" + teks)
+                if isi_zip:
+                    self.kirim.tambah("cek valorant", self.tg.kirim_dokumen, d, isi_zip, nama,
+                                      "Bahan mentah sesi Valorant terakhir (log, setting, catatan Windows)")
+        threading.Thread(target=_kerja, daemon=True, name="cek-valorant").start()
 
     def p_status(self, chat_id, isi):
         with self.kunci:

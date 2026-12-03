@@ -55,6 +55,17 @@ Kalau mau ubah:
 ## /cek_laptop (28-11-2026)
 - `/cek_laptop` atau `/cek_lemot` (siapa saja boleh): cari pelaku laptop lemot TANPA modul tambahan (PowerShell bawaan). Isinya: CPU, RAM, disk sibuk, CPU diperlambat (panas/baterai), main pakai baterai, mode hemat daya, bot RO dobel, Defender/Windows Update/Search sedang jalan, belum restart ≥7 hari, top 7 CPU & RAM, program autostart.
 - Kode: `ROPython/cek_laptop.py` (`diagnosa`) + `bot.py` (`p_cek_laptop`, jalan di thread). Tes lokal: `PYTHONIOENCODING=utf-8 python cek_laptop.py`.
+- 03-12-2026 (keluhan FPS Valorant ~70): tambahan cek gaming di `_cek_game`: GPU 3D per proses (CIM `GPUPerformanceCounters`, tidak tergantung bahasa Windows), game jalan di GPU bawaan (Intel/AMD) vs NVIDIA, GPU mentok vs CPU yang menahan, `GpuPreference` VALORANT, Xbox Game Bar rekam latar, mode daya Win11 (overlay GUID), rata-rata CPU bot sejak nyala.
+
+## /cek_valorant (/cek_game) (03-12-2026)
+- Bukti sesi Valorant TERAKHIR walau game sudah ditutup. Kode: `ROPython/cek_valorant.py` (`kumpulkan`) + `bot.py` (`p_cek_valorant`). Ringkasan → peminta (+dev); zip mentah → dev saja.
+- Sumber: `%LOCALAPPDATA%\VALORANT\Saved\Logs\ShooterGame*.log` — jam sesi dari "Log file open/closed" (jam laptop; cap `[..]` di dalam log = UTC, digeser otomatis); blok "End of Round Perf statistics" per ronde (`sesi_dan_ronde`/`ringkas_ronde`: FPS = 1000/Avg. Engine Latency, Work vs Slack = CPU vs GPU yang menahan, CPU program lain = System CPU − Valorant CPU/jumlah inti); "Adapter Name:" = GPU yang dipakai. Setting: `Config/**/RiotUserSettings.ini`, `GameUserSettings.ini`.
+- Selama sesi: Event Log (CPU diperlambat firmware #37, charger #105, Defender, Windows Update, driver GPU, RAM habis, crash, Task Scheduler), Prefetch (sering butuh admin), proses yang mulai saat sesi, log bot. Tes lokal: `python cek_valorant.py` (butuh Valorant pernah dibuka).
+
+## Mode ringan saat game lain layar penuh (03-12-2026)
+- Sebab: bot cek RO tiap 1 dtk = `PrintWindow(PW_RENDERFULLCONTENT)` (paksa GPU gambar ulang jendela RO) + OCR seluruh jendela (±50 ms CPU/cek di PC dev, laptop lebih lambat); kalau PrintWindow hitam, fallback screenshot layar = menangkap layar Valorant lalu di-OCR.
+- Sekarang: `layar.layar_penuh_lain` (jendela depan menutupi 1 monitor penuh & bukan RO) → `Bot.cek_game_lain` set `game_lain`; `_boleh_cek` → cek RO tiap `jeda_cek_saat_game_lain_detik` (default 20, 0 = fitur mati); fallback screenshot layar (`baca_layar`, `foto_game`) dilewati. Hasil DPS tetap tertangkap (panel diam sampai ditutup).
+- Main game lain ≥3 menit → kondisi laptop (`cek_laptop.diagnosa`) dikirim otomatis ke DEV saja, sekali per game per nyala bot (`lapor_game_ke_dev`, default true). Log: "Layar penuh lain di depan/selesai".
 
 ## Mode tersembunyi (30-11-2026)
 - Philip minta bot jalan di belakang layar: tanpa jendela CMD & tanpa ikon taskbar. Kode: `ROPython/sembunyi.py`, dipanggil di `main()` `bot.py` (`sembunyi.pindah_kalau_perlu`) sebelum konek Telegram.

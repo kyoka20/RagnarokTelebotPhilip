@@ -176,6 +176,67 @@ def game_di_depan(judul: str) -> bool:
     return buf.value.strip().casefold() == judul.strip().casefold()
 
 
+def layar_penuh_lain(judul: str) -> str:
+    """Nama program kalau jendela paling depan = aplikasi LAYAR PENUH yang bukan RO (mis. Valorant,
+    video fullscreen). "" kalau tidak. Hanya membaca posisi/judul jendela dari Windows."""
+    ctypes, wintypes, u = _user32()
+    u.GetForegroundWindow.restype = wintypes.HWND
+    h = u.GetForegroundWindow()
+    if not h:
+        return ""
+    h = u.GetAncestor(h, 2) or h  # GA_ROOT
+    n = u.GetWindowTextLengthW(h)
+    buf = ctypes.create_unicode_buffer(max(n, 0) + 1)
+    u.GetWindowTextW(h, buf, n + 1)
+    teks = buf.value.strip()
+    if judul and teks.casefold() == judul.strip().casefold():
+        return ""
+    kelas = ctypes.create_unicode_buffer(256)
+    u.GetClassNameW(h, kelas, 256)
+    if kelas.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+        return ""
+    gaya = u.GetWindowLongW(h, -16)  # GWL_STYLE
+    if u.IsZoomed(h) and (gaya & 0x00C00000) == 0x00C00000:  # jendela biasa di-maximize (ada judul)
+        return ""
+
+    class _MI(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+    u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    u.MonitorFromWindow.restype = ctypes.c_void_p
+    u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    r = wintypes.RECT()
+    mi = _MI()
+    mi.cbSize = ctypes.sizeof(_MI)
+    mon = u.MonitorFromWindow(h, 2)  # MONITOR_DEFAULTTONEAREST
+    if not mon or not u.GetWindowRect(h, ctypes.byref(r)) or not u.GetMonitorInfoW(mon, ctypes.byref(mi)):
+        return ""
+    m = mi.rcMonitor
+    if not (r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom):
+        return ""
+    nama = ""
+    try:
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_wchar_p,
+                                                 ctypes.POINTER(wintypes.DWORD)]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        hp = k.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if hp:
+            try:
+                jalur = ctypes.create_unicode_buffer(520)
+                ukuran = wintypes.DWORD(520)
+                if k.QueryFullProcessImageNameW(hp, 0, jalur, ctypes.byref(ukuran)):
+                    nama = jalur.value.replace("/", "\\").rsplit("\\", 1)[-1]
+            finally:
+                k.CloseHandle(hp)
+    except Exception:
+        pass
+    return nama or teks or kelas.value or "?"
+
+
 def titik_milik(x: int, y: int, daftar_hwnd: set[int]) -> bool:
     """True kalau titik (x, y) di layar memang menampilkan salah satu jendela game
     (bukan jendela lain yang menutupinya, misalnya WhatsApp/Telegram)."""
