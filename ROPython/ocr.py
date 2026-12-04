@@ -10,10 +10,12 @@ lalu mengambil angka di sebelah kanannya. Jadi posisi boleh bergeser sedikit.
 """
 from __future__ import annotations
 
+import asyncio
 import difflib
 import os
 import re
 import shutil
+import threading
 from dataclasses import dataclass
 
 from PIL import Image, ImageOps
@@ -112,7 +114,7 @@ def siapkan_gambar(img: Image.Image, varian: str, perbesar: float = 2, ambang: i
     skala = max(1.0, float(perbesar))
     skala = min(skala, 4000 / max(w, h))  # jangan terlalu besar
     if skala > 1.01:
-        img = img.resize((int(w * skala), int(h * skala)), Image.LANCZOS)
+        img = img.resize((int(w * skala), int(h * skala)), Image.BILINEAR)
     if varian == "asli":
         return img.convert("RGB")
     abu = ImageOps.autocontrast(ImageOps.grayscale(img))
@@ -126,6 +128,7 @@ def siapkan_gambar(img: Image.Image, varian: str, perbesar: float = 2, ambang: i
 
 _windows_rusak: str | None = None
 _bahasa_dipakai: dict[str, str] = {}
+_winrt_tls = threading.local()
 
 
 def _bahasa_windows(minta: str) -> str:
@@ -148,15 +151,56 @@ def _bahasa_windows(minta: str) -> str:
     return pilih
 
 
-def _ocr_windows(img: Image.Image, bahasa: str) -> list[Kata]:
-    import winocr
+def _winrt_engine(bahasa: str):
+    """Cache OcrEngine & event loop per-thread (hindari buat-hapus ProactorEventLoop & COM tiap detik)."""
+    engines = getattr(_winrt_tls, "engines", None)
+    if engines is None:
+        engines = {}
+        _winrt_tls.engines = engines
+    tag = _bahasa_windows(bahasa)
+    eng = engines.get(tag)
+    if eng is None:
+        from winrt.windows.globalization import Language
+        from winrt.windows.media.ocr import OcrEngine
 
-    hasil = winocr.recognize_pil_sync(img.convert("RGBA"), _bahasa_windows(bahasa))
+        eng = OcrEngine.try_create_from_language(Language(tag))
+        if eng is None:
+            raise OcrError(f"OcrEngine Windows tidak mendukung bahasa {tag}.")
+        engines[tag] = eng
+    loop = getattr(_winrt_tls, "loop", None)
+    if loop is None or loop.is_closed():
+        loop = asyncio.new_event_loop()
+        _winrt_tls.loop = loop
+    return eng, loop
+
+
+async def _winrt_recognize(eng, raw: bytes, w: int, h: int, fmt):
+    from winrt.windows.graphics.imaging import SoftwareBitmap
+    from winrt.windows.storage.streams import DataWriter
+
+    writer = DataWriter()
+    writer.write_bytes(raw)
+    sb = SoftwareBitmap.create_copy_from_buffer(writer.detach_buffer(), fmt, w, h)
+    try:
+        return await eng.recognize_async(sb)
+    finally:
+        sb.close()
+
+
+def _ocr_windows(img: Image.Image, bahasa: str) -> list[Kata]:
+    from winrt.windows.graphics.imaging import BitmapPixelFormat
+
+    eng, loop = _winrt_engine(bahasa)
+    # GRAY8 = 1 byte/piksel (4x lebih hemat RAM & lebih cepat dari RGBA8) dengan akurasi setara.
+    abu = img if img.mode == "L" else img.convert("L")
+    res = loop.run_until_complete(
+        _winrt_recognize(eng, abu.tobytes(), abu.width, abu.height, BitmapPixelFormat.GRAY8)
+    )
     kata = []
-    for baris in hasil["lines"]:
-        for w in baris["words"]:
-            k = w["bounding_rect"]
-            kata.append(Kata(w["text"], k["x"], k["y"], k["width"], k["height"]))
+    for baris in res.lines:
+        for w in baris.words:
+            k = w.bounding_rect
+            kata.append(Kata(w.text, k.x, k.y, k.width, k.height))
     return kata
 
 
@@ -375,29 +419,52 @@ def _lebih_baik(a: HasilBaca, b: HasilBaca) -> bool:
 def cari_di_layar(img: Image.Image, label: str, cfg_ocr: dict) -> HasilBaca:
     """Mode OTOMATIS: cari panel hasil di screenshot satu layar penuh (tanpa setup area).
 
-    Dibaca ukuran asli dulu (~0,1 detik, di 23 dari 23 foto asli sudah cukup). Diperbesar 2x
-    HANYA kalau ada tanda-tanda panel hasil (kata DMG/Second/Total), supaya saat layar hasil
-    tidak tampil bot tidak buang waktu & CPU.
+    Dibaca ukuran asli dulu (~40 ms). TIDAK pernah memperbesar seluruh layar 2x (4K) agar
+    CPU/FPS game tidak drop; kalau panel/label terlihat tapi angkanya meragukan, hanya
+    potongan kecil di sekitar panel yang diperbesar dan dibaca ulang.
     """
-    terbaik = HasilBaca()
-    for besar in (1, 2):
-        hasil = baca_hasil(img, label, dict(cfg_ocr, perbesar=besar), ("asli",))
-        if _yakin(hasil):
-            return hasil
-        if _lebih_baik(hasil, terbaik):
-            terbaik = hasil
-        if besar == 1:
-            tidak_ada = not hasil.label_ketemu and not re.search(r"dmg|second|total", hasil.teks, re.I)
-            meteran = hasil.label_ketemu and not hasil.panel and hasil.dps is not None  # HUD saat bertarung
-            if tidak_ada or meteran:
-                break
-    if terbaik.panel and terbaik.kotak:
-        # Panel ketemu tapi angkanya meragukan: baca ulang bagian panel saja dengan cara lain.
-        x0, y0, x1, y1 = terbaik.kotak
-        kiri, atas = max(0, x0 - 50), max(0, y0 - 35)
-        potong = img.crop((kiri, atas, min(img.width, x1 + 50), min(img.height, y1 + 35)))
-        hasil = baca_hasil(potong, label, dict(cfg_ocr, perbesar=3), VARIAN)
-        if _lebih_baik(hasil, terbaik):
-            hasil.kotak = terbaik.kotak
-            terbaik = hasil
+    kata1, mesin1 = _jalankan_mesin(img, cfg_ocr)
+    terbaik = tafsir(kata1, label)
+    terbaik.mesin, terbaik.varian = mesin1, "asli"
+    if _yakin(terbaik):
+        return terbaik
+
+    meteran = terbaik.label_ketemu and not terbaik.panel and terbaik.dps is not None  # HUD saat bertarung
+    if meteran:
+        return terbaik
+
+    # Kalau kotak panel ketemu tapi angkanya meragukan -> baca ulang potongan panel saja.
+    kotak_fokus = terbaik.kotak
+    if kotak_fokus is None and re.search(r"dmg|second|total|record", terbaik.teks, re.I):
+        # Ada tanda-tanda kata panel (mis. huruf terlalu kecil di 1x) -> cari koordinat kata kunci
+        # lalu crop area sekitar kata kunci itu saja (bukan seluruh layar 2x!).
+        cocok = [k for k in kata1 if re.search(r"dmg|second|total|record", k.teks, re.I)]
+        if cocok:
+            x0 = min(k.x for k in cocok)
+            y0 = min(k.y for k in cocok)
+            x1 = max(k.x + k.w for k in cocok)
+            y1 = max(k.y + k.h for k in cocok)
+            # Hanya crop kalau region-nya cukup terfokus (< 70% luas layar), beri padding cukup untuk angka di kanan
+            if (x1 - x0) < img.width * 0.7 and (y1 - y0) < img.height * 0.7:
+                kotak_fokus = (int(x0), int(y0), int(min(img.width, x1 + img.width * 0.28)), int(y1))
+
+    if kotak_fokus:
+        x0, y0, x1, y1 = kotak_fokus
+        kiri, atas = max(0, int(x0) - 60), max(0, int(y0) - 45)
+        kanan, bawah = min(img.width, int(x1) + 60), min(img.height, int(y1) + 45)
+        if kanan - kiri >= 30 and bawah - atas >= 20:
+            potong = img.crop((kiri, atas, kanan, bawah))
+            varian = VARIAN if terbaik.panel else ("asli", "kontras")
+            skala = 3 if terbaik.panel else 2
+            hasil = baca_hasil(potong, label, dict(cfg_ocr, perbesar=skala), varian)
+            if hasil.kotak:
+                hx0, hy0, hx1, hy1 = hasil.kotak
+                hasil.kotak = (kiri + hx0, atas + hy0, kiri + hx1, atas + hy1)
+            elif terbaik.kotak:
+                hasil.kotak = terbaik.kotak
+            if _lebih_baik(hasil, terbaik):
+                # Pertahankan teks layar penuh agar detektor halaman (Status/Enchant/Statistics) tetap jalan
+                if not hasil.panel and terbaik.teks:
+                    hasil.teks = terbaik.teks
+                terbaik = hasil
     return terbaik

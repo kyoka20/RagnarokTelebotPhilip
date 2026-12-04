@@ -43,7 +43,7 @@ CONFIG_DEFAULT = {
     "telegram": {"token": TOKEN_KOSONG, "chat_id_diizinkan": []},
     "profil_aktif": "akun1",
     "mode": "perubahan",
-    "interval_detik": 1,
+    "interval_detik": 2,
     "rapor_catatan_kaki": "",
     "judul_jendela_game": "Ragnarok: The New World",
     "kirim_layar_penuh": False,
@@ -96,6 +96,58 @@ def aktifkan_dpi_aware() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
         except Exception:
             pass
+
+
+_PRIORITAS_KELAS = {
+    "normal": 0x00000020,       # NORMAL_PRIORITY_CLASS
+    "rendah": 0x00004000,       # BELOW_NORMAL_PRIORITY_CLASS
+    "idle": 0x00000040,         # IDLE_PRIORITY_CLASS
+}
+
+
+def atur_prioritas(mode: str = "rendah") -> bool:
+    """Turunkan prioritas proses bot di Windows agar game (RO / Valorant) selalu diprioritaskan CPU."""
+    if os.name != "nt":
+        return False
+    kelas = _PRIORITAS_KELAS.get(mode, 0x00004000)
+    try:
+        from ctypes import wintypes
+
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        k.SetPriorityClass.restype = wintypes.BOOL
+        return bool(k.SetPriorityClass(k.GetCurrentProcess(), kelas))
+    except Exception:
+        return False
+
+
+def ram_bot_mb() -> float:
+    """Pemakaian RAM proses bot saat ini dalam MB (ringan, tanpa PowerShell)."""
+    if os.name != "nt":
+        return 0.0
+    try:
+        from ctypes import wintypes
+
+        class _PMC(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PMC), wintypes.DWORD]
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        if k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+            return pmc.WorkingSetSize / 1_048_576
+    except Exception:
+        pass
+    return 0.0
 
 
 def _gabung(dasar: dict, isi: dict) -> dict:

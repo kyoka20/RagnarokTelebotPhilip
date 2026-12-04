@@ -159,7 +159,15 @@ class Bot:
         self.sudah_warn_area = False
         self.target_tercapai: dict[str, bool] = {}
         self.area_terdeteksi: dict | None = None  # mode otomatis: letak panel hasil terakhir
+        self.area_rel: tuple[int, int, int, int] | None = None  # (rx, ry, rw, rh) relatif di dalam jendela game
+        self.area_rel_ukuran: tuple[int, int] | None = None  # ukuran jendela game saat area_rel disimpan
         self.sidik_kosong: dict[tuple, tuple] = {}  # layar terakhir yang tidak ada hasilnya (untuk dilewati)
+        self.sidik_roi: dict[tuple, object] = {}  # sidik kotak panel hasil terakhir (fast ROI path)
+        self.scan_penuh_terakhir = 0.0  # kapan terakhir scan seluruh jendela game
+        self.latar_cek_terakhir = 0.0  # jeda PrintWindow saat jendela RO tertutup aplikasi lain
+        self.ram_cek_terakhir = 0.0  # cek RAM internal tiap 5 menit (tanpa PowerShell)
+        self.detak_terakhir = 0.0  # heartbeat untuk jaga_bot_diam.vbs (hindari PowerShell tiap 5 menit)
+        self.prioritas_mode = "rendah"
         self.sudah_warn_jendela = False
         self.sudah_warn_tangkap = False
         self.job_terakhir: job.HasilJob | None = None  # job yang terlihat di HUD game
@@ -390,8 +398,9 @@ class Bot:
     def cek_sekali(self) -> None:
         self.muat_ulang_jika_berubah()
         with self.kunci:
-            pid, profil = self.pid, copy.deepcopy(self.profil)
-            cfg_ocr = copy.deepcopy(self.cfg["ocr"])
+            pid = self.pid
+            profil = dict(self.profil)
+            cfg_ocr = dict(self.cfg["ocr"])
         self.cek_terakhir = datetime.now()
         area = profil.get("area") if umum.area_valid(profil.get("area")) else self.area_terdeteksi
         try:
@@ -406,19 +415,20 @@ class Bot:
             self.catat_gagal(pid, area, f"screenshot gagal: {e}")
             return
 
-        if not self.game_lain:
+        if not self.game_lain and img is not None:
             self.cek_statistik(hasil.teks, img, cfg_ocr)
         if not hasil.label_ketemu:
             # Layar hasil sedang tidak tampil (challenge masih jalan / lagi ganti equip). Ini normal.
             self.keadaan = "layar hasil tidak tampil"
             self.gagal_berturut, self.sudah_warn_gagal = 0, False
             self.cek_tanpa_hasil(area)
-            if not self.game_lain:
-                self.cek_info_karakter(hasil.teks, cfg_ocr)
-                self.cek_nama_karakter(cfg_ocr)
+            if not self.game_lain and img is not None:
+                # Semua detektor halaman & karakter memakai `img` yang SUDAH diambil (tanpa screenshot ulang!).
+                self.cek_info_karakter(hasil.teks, img, cfg_ocr)
+                self.cek_nama_karakter(img, cfg_ocr)
                 self.cek_status(hasil.teks, img, cfg_ocr)
                 self.cek_enchant(hasil.teks, img, cfg_ocr)
-                self.cek_job(cfg_ocr)
+                self.cek_job(img, cfg_ocr)
             return
         if hasil.dps is None:
             self.catat_gagal(pid, area, "label terlihat tapi angka tidak terbaca")
@@ -447,7 +457,7 @@ class Bot:
         # jadi dipilih bacaan yang Total-nya cocok dengan DPS.
         time.sleep(self.jeda_konfirmasi)
         try:
-            hasil2, img2, area = self.baca_layar(profil, cfg_ocr)
+            hasil2, img2, area = self.baca_layar(profil, cfg_ocr, paksa_penuh=False)
         except Exception as e:
             self.log.warning("Baca ulang gagal (%s), dicoba lagi di cek berikutnya.", e)
             return
@@ -515,31 +525,42 @@ class Bot:
                     return validasi_char.PID_TUNGGU, profil_tunggu, peringatan, pid
         return pid, profil, "", ""
 
-    def baca_layar(self, profil: dict, cfg_ocr: dict):
-        """Screenshot + OCR. Mengembalikan (hasil, gambar bagian hasil, area di layar).
+    def _menu_sedang_aktif(self) -> bool:
+        """True kalau halaman Detailed Stats / Statistics / Enchant sedang terbuka & dibaca."""
+        now = datetime.now()
+        if self.status_kumpul and self.status_kumpul.terakhir and (now - self.status_kumpul.terakhir).total_seconds() <= 10:
+            return True
+        if self.stat_dmg and self.stat_dmg.terakhir and (now - self.stat_dmg.terakhir).total_seconds() <= 8:
+            return True
+        if self.belajar_terakhir and time.time() - self.belajar_terakhir <= 15:
+            return True
+        return False
 
-        - Kalau area sudah ditandai lewat setup: baca area itu saja.
-        - Kalau belum (mode OTOMATIS): cari tulisan label di seluruh layar. Setelah
-          ketemu, tempatnya diingat supaya cek berikutnya cepat dan ringan.
+    def baca_layar(self, profil: dict, cfg_ocr: dict, paksa_penuh: bool = False):
+        """Screenshot + OCR hemat GPU & CPU. Mengembalikan (hasil, gambar, area di layar).
+
+        Tata cara baru (anti FPS drop):
+        1. Game lain layar penuh (mis. Valorant) di depan -> JANGAN capture/OCR RO sama sekali.
+        2. RO di depan -> pakai `mss` (BUKAN `PrintWindow` yang bikin GPU/DWM stall!).
+           `PrintWindow` hanya cadangan saat jendela RO ketutup aplikasi biasa (WA/Telegram/Chrome).
+        3. Setelah letak panel hasil diingat (`self.area_rel`), cek cepat hanya mengambil kotak
+           kecil panel (~10% layar, ~8 ms), dan scan layar penuh (untuk info karakter / stat /
+           enchant / nama) hanya dilakukan tiap 6 detik (atau 2 detik jika panel menu sedang dibuka).
         """
         label = profil.get("label", "DMG Per Second")
         area = profil.get("area")
         self.frame_hasil = None
+        if self.game_lain:
+            return ocr.HasilBaca(), None, area or self.area_terdeteksi
         if umum.area_valid(area):
-            if self.game_lain:
-                return ocr.HasilBaca(), None, area  # Valorant/game lain di depan: jangan screenshot layar
             img = layar.ambil_area(area)
             if layar.gelap(img):
                 raise LayarHitam()
             return ocr.baca_hasil(img, label, cfg_ocr), img, area
 
         def bukan_panel(h: ocr.HasilBaca) -> ocr.HasilBaca:
-            # Tulisan "DMG Per Second" tanpa baris Total DMG / Rekor di dekatnya = meteran DPS
-            # saat bertarung, bukan layar hasil. Dianggap "layar hasil tidak tampil".
             return ocr.HasilBaca(teks=h.teks, mesin=h.mesin, varian=h.varian)
 
-        # Hanya lihat jendela game. Gambar hasil DPS yang kebetulan tampil di WhatsApp,
-        # Telegram, browser, dll. TIDAK boleh ikut terbaca.
         judul = str(self.cfg.get("judul_jendela_game") or "").strip()
         if judul:
             jendela = layar.jendela_game(judul)
@@ -551,35 +572,76 @@ class Bot:
             self.sudah_warn_jendela = False
             hwnd = {h for h, _ in jendela}
             daerah = jendela
-        else:  # judul dikosongkan di config -> cara lama: seluruh layar
+            di_depan = layar.game_di_depan(judul)
+        else:
             hwnd = None
             daerah = [(None, layar.area_semua_monitor())]
+            di_depan = True
 
-        def di_game(area: dict, h: ocr.HasilBaca, langsung: bool) -> bool:
-            if hwnd is None or langsung:
-                return True  # gambar diambil langsung dari jendela game -> pasti isi game
+        # Jika RO tertutup aplikasi biasa (bukan game fullscreen), cek pelan tiap 5 dtk agar PrintWindow hemat GPU.
+        sekarang = time.time()
+        if not di_depan and not paksa_penuh:
+            if sekarang - self.latar_cek_terakhir < 5.0:
+                return ocr.HasilBaca(), None, self.area_terdeteksi
+            self.latar_cek_terakhir = sekarang
+
+        def di_game(a: dict, h: ocr.HasilBaca, langsung: bool) -> bool:
+            if hwnd is None or langsung or di_depan:
+                return True
             if h.kotak:
                 x0, y0, x1, y1 = h.kotak
-                cx, cy = area["left"] + (x0 + x1) // 2, area["top"] + (y0 + y1) // 2
+                cx, cy = a["left"] + (x0 + x1) // 2, a["top"] + (y0 + y1) // 2
             else:
-                cx, cy = area["left"] + area["width"] // 2, area["top"] + area["height"] // 2
+                cx, cy = a["left"] + a["width"] // 2, a["top"] + a["height"] // 2
             return layar.titik_milik(cx, cy, hwnd)
 
-        # Satu screenshot jendela game, lalu satu kali baca di ukuran asli (~0,1 detik).
-        # Kalau gambarnya praktis sama dengan cek sebelumnya yang TIDAK ada hasilnya,
-        # baca tulisan dilewati sama sekali (hemat CPU saat game diam / AFK).
         ingat = self.area_terdeteksi
+        jeda_penuh = 2.0 if self._menu_sedang_aktif() else 6.0
+        butuh_penuh = paksa_penuh or (sekarang - self.scan_penuh_terakhir >= jeda_penuh) or not self.area_rel
+
+        # --- JALUR CEPAT (ROI-FIRST): saat RO di depan & lokasi panel sudah diingat ---
+        # Hanya screenshot + OCR kotak kecil panel (~8-12% layar, ~8 ms), bukan 100% layar!
+        if di_depan and not butuh_penuh and self.area_rel and len(daerah) == 1:
+            _, a = daerah[0]
+            if self.area_rel_ukuran == (a["width"], a["height"]):
+                rx, ry, rw, rh = self.area_rel
+                roi = {"left": a["left"] + rx, "top": a["top"] + ry, "width": rw, "height": rh}
+                potong_roi = layar.ambil_area(roi)
+                sidik_r = layar.sidik(potong_roi)
+                kunci_r = (roi["left"], roi["top"], roi["width"], roi["height"])
+                lama_r = self.sidik_roi.get(kunci_r)
+                if lama_r is not None and layar.beda(lama_r, sidik_r) < 1.5:
+                    return ocr.HasilBaca(), None, ingat
+                hasil = ocr.baca_hasil(potong_roi, label, dict(cfg_ocr, perbesar=1), ("asli",))
+                if not ocr._yakin(hasil) and (hasil.panel or hasil.label_ketemu):
+                    hasil2 = ocr.baca_hasil(potong_roi, label, dict(cfg_ocr, perbesar=2), ocr.VARIAN)
+                    if ocr._lebih_baik(hasil2, hasil):
+                        hasil = hasil2
+                if hasil.panel and hasil.dps is not None:
+                    self.sidik_roi.pop(kunci_r, None)
+                    # Ambil foto penuh HANYA saat hasil DPS benar-benar muncul (bukan tiap detik!)
+                    self.frame_hasil = layar.ambil_area(a)
+                    return hasil, potong_roi, roi
+                self.sidik_roi[kunci_r] = sidik_r
+                return ocr.HasilBaca(), None, ingat
+
+        # --- JALUR PENUH (tiap 6 detik saat main, atau 2 detik saat buka menu Status/Stats/Enchant) ---
+        self.scan_penuh_terakhir = sekarang
         terakhir = (ocr.HasilBaca(), None)
         for h_jendela, a in daerah:
-            # Utama: ambil isi jendela game langsung, jadi tetap terbaca walau ketutup Telegram/Claude/WA.
-            penuh = self._ambil_jendela(h_jendela)
-            langsung = penuh is not None
-            if not langsung:
-                if self.game_lain:
-                    continue  # yang tampil di layar = game lain (mis. Valorant), screenshot layar percuma & berat
+            # RO di depan -> WAJIB pakai mss (zero GPU stall). PrintWindow hanya jika RO tertutup jendela lain.
+            if di_depan:
                 penuh = layar.ambil_area(a)
+                langsung = False
                 if layar.gelap(penuh):
                     raise LayarHitam()
+            else:
+                penuh = self._ambil_jendela(h_jendela)
+                langsung = penuh is not None
+                if not langsung:
+                    penuh = layar.ambil_area(a)
+                    if layar.gelap(penuh):
+                        raise LayarHitam()
             kunci_layar = (a["left"], a["top"], a["width"], a["height"])
             sidik = layar.sidik(penuh)
             lama = self.sidik_kosong.get(kunci_layar)
@@ -595,7 +657,7 @@ class Bot:
             if not hasil.kotak or not hasil.panel or not di_game(a, hasil, langsung):
                 continue
             x0, y0, x1, y1 = hasil.kotak
-            tepi_x, tepi_y = 50, 35
+            tepi_x, tepi_y = 60, 45
             potong = (max(0, x0 - tepi_x), max(0, y0 - tepi_y),
                       min(penuh.width, x1 + tepi_x), min(penuh.height, y1 + tepi_y))
             baru = {"left": a["left"] + potong[0], "top": a["top"] + potong[1],
@@ -603,6 +665,8 @@ class Bot:
             if baru != ingat:
                 self.log.info("Panel hasil ditemukan di jendela game: %s", baru)
             self.area_terdeteksi = baru
+            self.area_rel = (potong[0], potong[1], potong[2] - potong[0], potong[3] - potong[1])
+            self.area_rel_ukuran = (a["width"], a["height"])
             self.frame_hasil = penuh
             return hasil, penuh.crop(potong), baru
         return terakhir[0], terakhir[1], ingat
@@ -956,7 +1020,7 @@ class Bot:
 
     JOB_BERLAKU = 15 * 60  # job yang terlihat di HUD dipakai sampai 15 menit
 
-    def cek_job(self, cfg_ocr: dict) -> None:
+    def cek_job(self, img, cfg_ocr: dict) -> None:
         """Saat layar hasil tidak tampil (HUD biasa terlihat), tebak job dari ikon tiap 15 detik.
 
         HANYA kalau job karakter ini belum diisi. Job dari /input atau /job (diisi Anda, per ID)
@@ -964,7 +1028,6 @@ class Bot:
         if self.profil.get("job") or time.time() - self.job_cek_terakhir < 15:
             return
         self.job_cek_terakhir = time.time()
-        img = self.foto_game(None)
         if img is None:
             return
         try:
@@ -1014,12 +1077,11 @@ class Bot:
             return f"\n🧙 Job: <b>{nama_job}</b>"
         return "\n🧙 Job: belum diisi (ketik /job NamaJob)" if catatan_ragu else ""
 
-    def cek_info_karakter(self, teks_layar: str, cfg_ocr: dict) -> None:
+    def cek_info_karakter(self, teks_layar: str, img, cfg_ocr: dict) -> None:
         """Kalau halaman info karakter (ada "ID:12345678") sedang terbuka, baca nick-nya (cepat tanggap 1.5 dtk)."""
         if not re.search(r"ID\s*[:;]?\s*\d{6,}", teks_layar) or time.time() - self.nick_cek_terakhir < 1.5:
             return
         self.nick_cek_terakhir = time.time()
-        img = self.foto_game(None)
         if img is None:
             return
         try:
@@ -1093,20 +1155,17 @@ class Bot:
         return (f"✅ <b>{len(dipindah)} hasil DPS</b> yang tadi dipisah otomatis dimasukkan ke "
                 f"<b>{html.escape(nick)}</b>.")
 
-    def cek_nama_karakter(self, cfg_ocr: dict) -> None:
-        """Tiap 6 detik (saat layar hasil tidak tampil): baca nama hijau di bawah karakter kita.
+    def cek_nama_karakter(self, img, cfg_ocr: dict) -> None:
+        """Tiap 8 detik (saat layar hasil tidak tampil): baca nama hijau di bawah karakter kita.
         - Nama karakter aktif terlihat -> diam.
         - Nama karakter LAIN yang sudah dikenal -> pindah otomatis (2x berturut-turut, diam-diam).
         - Nama BARU (bukan pet) -> otomatis buat profil karakter baru (3x berturut-turut).
         Saat ada calon, dicek ulang tiap 2 detik."""
-        if time.time() - self.nama_cek_terakhir < (2 if self.nama_calon else 6):
+        if time.time() - self.nama_cek_terakhir < (2 if self.nama_calon else 8):
             return
-        if self.afk_mulai is not None:
-            return  # AFK (game tidak disentuh): ganti karakter mustahil -> hemat CPU, tidak OCR tiap 6 detik
+        if self.afk_mulai is not None or img is None:
+            return  # AFK (game tidak disentuh): ganti karakter mustahil -> hemat CPU
         self.nama_cek_terakhir = time.time()
-        img = self.foto_game(None)
-        if img is None:
-            return
         try:
             semua = job.baca_nama_tengah(img, cfg_ocr)
         except Exception as e:
@@ -1307,9 +1366,12 @@ class Bot:
                 for h, a in jendela:
                     if a["left"] <= cx < a["left"] + a["width"] and a["top"] <= cy < a["top"] + a["height"]:
                         h_pilih, pilih = h, a
-            img = self._ambil_jendela(h_pilih)
-            if img is None and not self.game_lain:
+            if layar.game_di_depan(judul):
                 img = layar.ambil_area(pilih)
+            else:
+                img = self._ambil_jendela(h_pilih)
+                if img is None and not self.game_lain:
+                    img = layar.ambil_area(pilih)
             return img
         except Exception as e:
             self.log.warning("Screenshot jendela game gagal: %s", e)
@@ -1386,9 +1448,8 @@ class Bot:
             return 20
 
     def cek_game_lain(self) -> None:
-        """Valorant / game lain layar penuh di depan -> cek layar RO dipelankan (tiap 20 dtk, bukan tiap
-        detik) dan tidak pernah screenshot layar (yang terlihat toh game lain). Hasil DPS RO tetap
-        tertangkap karena panel hasil diam di layar sampai ditutup."""
+        """Valorant / game lain layar penuh di depan -> jeda total capture/OCR RO & turunkan prioritas
+        bot ke IDLE agar FPS game itu 0% terganggu. Begitu keluar/Alt+Tab ke RO, langsung lanjut."""
         if self._jeda_game_lain() <= 0:
             self.game_lain = ""
             return
@@ -1396,16 +1457,22 @@ class Bot:
         nama = layar.layar_penuh_lain(judul)
         if nama and not self.game_lain:
             self.game_lain, self.game_lain_sejak = nama, time.time()
-            self.log.info("Layar penuh lain di depan: %s -> bot cek RO pelan tiap %d dtk (ringan untuk game)",
-                          nama, self._jeda_game_lain())
+            if self.prioritas_mode != "idle":
+                umum.atur_prioritas("idle")
+                self.prioritas_mode = "idle"
+            self.log.info("Layar penuh lain di depan: %s -> bot jeda capture RO & prioritas IDLE (anti FPS drop)",
+                          nama)
         elif not nama and self.game_lain:
             menit = (time.time() - self.game_lain_sejak) / 60
+            if self.prioritas_mode != "rendah":
+                umum.atur_prioritas("rendah")
+                self.prioritas_mode = "rendah"
             self.log.info("Layar penuh lain selesai: %s (%.0f menit) -> cek RO normal lagi", self.game_lain, menit)
             self.game_lain = ""
         elif nama and nama != self.game_lain:
             self.game_lain = nama
-        # Rekam "Task Manager" tiap 60 dtk selama main (±20 ms, ke log/game_proses.log).
-        if self.game_lain and time.time() - self.proses_cek >= 60:
+        # Rekam "Task Manager" opsional (default MATI agar 0 overhead saat main; nyalakan lewat config jika perlu).
+        if self.game_lain and self.cfg.get("rekam_proses_game_lain", False) and time.time() - self.proses_cek >= 120:
             self.proses_cek = time.time()
             try:
                 import proses
@@ -1418,9 +1485,10 @@ class Bot:
                 self.log.warning("Rekam proses gagal: %s", e)
         elif not self.game_lain:
             self.perekam = None
-        # Main game lain >= 3 menit: kirim kondisi laptop SAAT game jalan ke developer (sekali per game per nyala).
+        # Diagnosa laptop otomatis saat main game default MATI (hindari spike PowerShell di tengah match;
+        # developer tetap bisa panggil /cek_laptop atau /cek_valorant kapan saja).
         if (self.game_lain and time.time() - self.game_lain_sejak >= 180
-                and self.game_lain not in self.game_dilaporkan and self.cfg.get("lapor_game_ke_dev", True)):
+                and self.game_lain not in self.game_dilaporkan and self.cfg.get("lapor_game_ke_dev", False)):
             self.game_dilaporkan.add(self.game_lain)
             nama_game = self.game_lain
 
@@ -1435,12 +1503,24 @@ class Bot:
             threading.Thread(target=_kerja, daemon=True, name="cek-laptop-game").start()
 
     def _boleh_cek(self) -> bool:
-        if not self.game_lain:
-            return True
-        if time.time() - self.game_lain_cek >= self._jeda_game_lain():
-            self.game_lain_cek = time.time()
-            return True
-        return False
+        return not self.game_lain
+
+    def _jaga_internal(self) -> None:
+        """Heartbeat ringan + pengaman RAM internal (menggantikan PowerShell WMI tiap 5 menit)."""
+        sekarang = time.time()
+        if sekarang - self.detak_terakhir >= 30:
+            self.detak_terakhir = sekarang
+            try:
+                umum.FOLDER_LOG.mkdir(exist_ok=True)
+                (umum.FOLDER_LOG / "bot_hidup.txt").write_text(str(os.getpid()), encoding="utf-8")
+            except OSError:
+                pass
+        if sekarang - self.ram_cek_terakhir >= 300:
+            self.ram_cek_terakhir = sekarang
+            ram = umum.ram_bot_mb()
+            if ram > 800:
+                self.log.warning("RAM bot %.0f MB (>800 MB) -> restart otomatis agar laptop tetap ringan.", ram)
+                os._exit(KODE_RESTART)
 
     def cpu_bot_rata(self) -> float:
         """Rata-rata CPU bot sejak menyala, % dari seluruh CPU laptop."""
@@ -1449,6 +1529,10 @@ class Bot:
 
     def loop_pantau(self) -> None:
         while not self.berhenti.is_set():
+            try:
+                self._jaga_internal()
+            except Exception:
+                pass
             try:
                 self.cek_afk()
             except Exception:
@@ -1462,7 +1546,20 @@ class Bot:
                     self.cek_sekali()
                 except Exception:
                     self.log.exception("Error saat cek (bot tetap jalan)")
-            interval = max(1, int(self.cfg.get("interval_detik", 2)))
+            # Interval adaptif agar CPU & GPU lega:
+            # - Game fullscreen lain (Valorant) / AFK: 5 detik (nol capture/OCR)
+            # - Menu Detailed Stats / Statistics / Enchant sedang terbuka: 2 detik (scroll lancar)
+            # - Main RO biasa: minimal 2.5 detik (panel VICTORY selalu diam >5-15 dtk, jadi tetap 100% tertangkap)
+            if self.game_lain or self.afk_mulai is not None:
+                interval = 5.0
+            elif self._menu_sedang_aktif():
+                interval = 2.0
+            else:
+                try:
+                    cfg_int = float(self.cfg.get("interval_detik", 2.5))
+                except (TypeError, ValueError):
+                    cfg_int = 2.5
+                interval = max(2.5, cfg_int)
             self.bangun.wait(interval)
             self.bangun.clear()
 
@@ -3156,6 +3253,8 @@ class Bot:
         except OSError:
             pass
         time.sleep(8)
+        while not self.berhenti.is_set() and self.game_lain:
+            self.berhenti.wait(30)  # jangan jalankan audit PowerShell saat game layar penuh sedang main
         if self.berhenti.is_set():
             return
         try:
@@ -3236,6 +3335,7 @@ class Bot:
 def main() -> int:
     umum.siapkan_konsol()
     umum.aktifkan_dpi_aware()
+    umum.atur_prioritas("rendah")
     try:
         cfg = umum.muat_config()
     except umum.ConfigError as e:

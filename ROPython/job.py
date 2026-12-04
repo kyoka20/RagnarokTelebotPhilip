@@ -107,20 +107,37 @@ def _muat_logo() -> dict[str, np.ndarray]:
     return _logo
 
 
+_belajar_cache: tuple[float, list[tuple[str, np.ndarray]]] | None = None
+
+
 def _muat_belajar() -> list[tuple[str, np.ndarray]]:
+    global _belajar_cache
+    if not FOLDER_BELAJAR.exists():
+        return []
+    try:
+        mtime = max(
+            [FOLDER_BELAJAR.stat().st_mtime]
+            + [d.stat().st_mtime for d in FOLDER_BELAJAR.iterdir() if d.is_dir()]
+        )
+    except OSError:
+        mtime = 0.0
+    if _belajar_cache is not None and _belajar_cache[0] == mtime:
+        return _belajar_cache[1]
     hasil = []
-    if FOLDER_BELAJAR.exists():
-        for f in sorted(FOLDER_BELAJAR.glob("*/*.png")):
-            hasil.append((f.parent.name, _arr(Image.open(f))))
+    for f in sorted(FOLDER_BELAJAR.glob("*/*.png")):
+        hasil.append((f.parent.name, _arr(Image.open(f))))
+    _belajar_cache = (mtime, hasil)
     return hasil
 
 
 def ajarkan(nama_job: str, ikon: Image.Image) -> Path:
     """Simpan ikon asli dari game sebagai contoh job ini."""
+    global _belajar_cache
     folder = FOLDER_BELAJAR / nama_job
     folder.mkdir(parents=True, exist_ok=True)
     f = folder / f"{len(list(folder.glob('*.png'))) + 1}.png"
     ikon.convert("RGB").resize((UKURAN, UKURAN), Image.LANCZOS).save(f)
+    _belajar_cache = None
     return f
 
 
@@ -211,8 +228,10 @@ def _cari_lingkaran(img: Image.Image, x: float, y: float, h: float,
         cincin = (jarak >= 0.55) & (jarak <= 0.9)
         luar = (jarak >= 1.05) & (jarak <= 1.3)
         m = int(r * 1.3)
-        for cy in range(m, a.shape[0] - m):
-            for cx in range(m, a.shape[1] - m):
+        # Coarse scan langkah 2 piksel (4x lebih cepat), lalu haluskan di sekitar kandidat terbaik.
+        terbaik_d = (-9.0, None)
+        for cy in range(m, a.shape[0] - m, 2):
+            for cx in range(m, a.shape[1] - m, 2):
                 sl = (slice(cy - m, cy + m + 1), slice(cx - m, cx + m + 1))
                 s_c, v_c = S[sl][cincin], V[sl][cincin]
                 berwarna = (s_c > 0.3) & (v_c > v_min)
@@ -224,8 +243,25 @@ def _cari_lingkaran(img: Image.Image, x: float, y: float, h: float,
                 s_l = S[sl][luar]
                 beda_luar = np.abs(np.median(s_c) - np.median(s_l))
                 skor = frac + rata + 0.5 * beda_luar
-                if skor > terbaik[0]:
-                    terbaik = (skor, (x0 + cx - r, y0 + cy - r, x0 + cx + r, y0 + cy + r))
+                if skor > terbaik_d[0]:
+                    terbaik_d = (skor, (cx, cy))
+        if terbaik_d[1] is not None:
+            bx, by = terbaik_d[1]
+            for cy in range(max(m, by - 1), min(a.shape[0] - m, by + 2)):
+                for cx in range(max(m, bx - 1), min(a.shape[1] - m, bx + 2)):
+                    sl = (slice(cy - m, cy + m + 1), slice(cx - m, cx + m + 1))
+                    s_c, v_c = S[sl][cincin], V[sl][cincin]
+                    berwarna = (s_c > 0.3) & (v_c > v_min)
+                    frac = berwarna.mean()
+                    if frac < 0.5:
+                        continue
+                    hc = rad[sl][cincin][berwarna]
+                    rata = np.hypot(np.cos(hc).mean(), np.sin(hc).mean())
+                    s_l = S[sl][luar]
+                    beda_luar = np.abs(np.median(s_c) - np.median(s_l))
+                    skor = frac + rata + 0.5 * beda_luar
+                    if skor > terbaik[0]:
+                        terbaik = (skor, (x0 + cx - r, y0 + cy - r, x0 + cx + r, y0 + cy + r))
     if terbaik[1] is None or terbaik[0] < 1.4:
         return None
     return img.crop(tuple(int(round(v)) for v in terbaik[1]))
@@ -385,15 +421,31 @@ def baca_nama_tengah(img: Image.Image, cfg_ocr: dict) -> list[str]:
     Nama pet (pet.json, termasuk salah baca OCR), kata UI umum, angka murni (heal),
     dan tulisan < 3 huruf dibuang."""
     w, h = img.size
-    potong = img.convert("RGB").crop((int(w * 0.25), int(h * 0.30), int(w * 0.75), int(h * 0.85)))
-    # Coba upscale 2x dulu sebelum thresholding agar huruf kecil tidak pecah (n->ri, g->9),
-    # lalu fallback ke skala 1x kalau skala 2x tidak menangkap teks.
+    potong = img.crop((int(w * 0.25), int(h * 0.30), int(w * 0.75), int(h * 0.85)))
+    if potong.mode != "RGB":
+        potong = potong.convert("RGB")
+    # Cek piksel hijau dulu di ukuran 1x (int16 = hemat RAM 4x).
+    # Kalau tidak ada piksel hijau sama sekali -> langsung return [] tanpa jalankan OCR!
+    a1 = np.asarray(potong, dtype=np.int16)
+    r1, g1, b1 = a1[..., 0], a1[..., 1], a1[..., 2]
+    hijau1 = (g1 > 170) & (g1 - b1 > 70) & (r1 > 120) & (g1 >= r1 - 10)
+    if int(hijau1.sum()) < 15:
+        return []
+    # Potong ketat hanya di sekitar area yang punya piksel hijau (+ padding 16 px)
+    ys, xs = np.nonzero(hijau1)
+    x0 = max(0, int(xs.min()) - 16)
+    y0 = max(0, int(ys.min()) - 16)
+    x1 = min(potong.width, int(xs.max()) + 17)
+    y1 = min(potong.height, int(ys.max()) + 17)
+    ketat = potong.crop((x0, y0, x1, y1))
+
+    # Upscale 2x hanya pada strip kecil yang ada tulisan hijaunya, lalu fallback 1x bila perlu.
     for skala in (2, 1):
-        src = potong if skala == 1 else potong.resize((potong.width * 2, potong.height * 2), Image.LANCZOS)
-        a = np.asarray(src).astype(int)
+        src = ketat if skala == 1 else ketat.resize((ketat.width * 2, ketat.height * 2), Image.BILINEAR)
+        a = np.asarray(src, dtype=np.int16)
         r, g_, b = a[..., 0], a[..., 1], a[..., 2]
         hijau = (g_ > 170) & (g_ - b > 70) & (r > 120) & (g_ >= r - 10)
-        saring = Image.fromarray(np.where(hijau, 0, 255).astype("uint8")).convert("RGB")
+        saring = Image.fromarray(np.where(hijau, 0, 255).astype(np.uint8), mode="L")
         kata, _ = ocr._jalankan_mesin(saring, cfg_ocr)
         calon = []
         for bar in ocr._kelompokkan_baris(kata):
